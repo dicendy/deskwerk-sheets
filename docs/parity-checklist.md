@@ -4,7 +4,7 @@
 
 Each entry is an Excel ribbon or menu command (feature names only). It counts as implemented when Deskwerk Sheets registers a command with the same id. This measures breadth only; the overall assessment (depth, fidelity, effort) is in [target-app-parity.md](target-app-parity.md).
 
-**Overall: 281 / 296 commands implemented (94.9%).**
+**Overall: 292 / 310 commands implemented (94.2%).**
 
 | Tab | Implemented | Total | Parity |
 |---|---|---|---|
@@ -22,6 +22,7 @@ Each entry is an Excel ribbon or menu command (feature names only). It counts as
 | Table Design | 13 | 13 | 100% |
 | Chart Design | 8 | 8 | 100% |
 | Format | 3 | 3 | 100% |
+| Picture Format | 11 | 14 | 79% |
 | PivotTable Analyze | 13 | 13 | 100% |
 | PivotTable Design | 4 | 4 | 100% |
 
@@ -382,6 +383,28 @@ Implemented:
 - `chart.formatSelection` Format Selection (Current Selection)
 - `chart.shapeFill` Shape Fill (Shape Styles)
 - `chart.shapeOutline` Shape Outline (Shape Styles)
+
+## Picture Format (11 / 14, 79%)
+
+Implemented:
+
+- `picture.removeBackground` Remove Background (Adjust)
+- `picture.corrections` Corrections (Adjust)
+- `picture.color` Color (Adjust)
+- `picture.transparency` Transparency (Adjust)
+- `picture.reset` Reset Picture (Adjust)
+- `picture.style` Picture Styles (Picture Styles)
+- `picture.border` Picture Border (Picture Styles)
+- `picture.effects` Picture Effects (Picture Styles)
+- `picture.altText` Alt Text (Accessibility)
+- `picture.crop` Crop (Size)
+- `picture.size` Height and Width (Size)
+
+Missing:
+
+- `picture.artisticEffects` Artistic Effects (Adjust)
+- `picture.compress` Compress Pictures (Adjust)
+- `picture.change` Change Picture (Adjust)
 
 ## PivotTable Analyze (13 / 13, 100%)
 

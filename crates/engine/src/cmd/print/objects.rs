@@ -67,6 +67,28 @@ fn decode_image(data: &[u8], max_w: u32, max_h: u32) -> Option<(Vec<u8>, u32, u3
 }
 
 /// Draws charts, pictures, shapes and sparklines overlapping the body block of a page.
+/// A floating picture in its Picture Format frame: the shadow under it, the outline over it.
+fn draw_picture(
+    pg: &mut Page,
+    wb: &Workbook,
+    f: &deskwerk_sheets_model::PictureFormat,
+    (x, y, w, h): (f32, f32, f32, f32),
+    b: &Block,
+    pixels: Option<&(Vec<u8>, u32, u32)>,
+) {
+    if f.shadow {
+        // Excel's Offset: Bottom Right outer shadow, 3 pt away at 45°, as a flat grey.
+        let d = 2.8 * b.k;
+        pg.fill_rect(x + d, y + d, w, h, [166, 166, 166]);
+    }
+    if let Some((px, pw, ph)) = pixels {
+        pg.image_rgba(Rect::new(x, y, w, h), px, [*pw, *ph]);
+    }
+    if let Some(border) = f.border {
+        pg.rect_stroke(x, y, w, h, border.width * b.scale, rgb_of(border.color, wb).unwrap_or([0, 0, 0]));
+    }
+}
+
 /// `pics` memoizes decoded pictures for the whole render (one page at a time draws each
 /// picture again, but the decode happens once).
 pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, b: &Block, pics: &mut super::PicCache) {
@@ -89,9 +111,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
         // About 150 dpi is plenty for print.
         let (mw, mh) = (((w / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32, ((h / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32);
         let decoded = pics.entry((si, imi)).or_insert_with(|| decode_image(&im.data, mw, mh));
-        if let Some((px, pw, ph)) = decoded.as_ref() {
-            pg.image_rgba(Rect::new(x, y, w, h), px, [*pw, *ph]);
-        }
+        draw_picture(pg, wb, &im.format, (x, y, w, h), b, decoded.as_ref());
     }
     for shp in &sh.shapes {
         let r = anchor_rect(sh, &shp.anchor);

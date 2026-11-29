@@ -9,7 +9,9 @@
 use std::fmt::Write as _;
 
 use deskwerk_sheets_core::{CellRef, MAX_COLS, MAX_ROWS};
-use deskwerk_sheets_model::{Anchor, AnchorMode, Color, Image, Shape, ShapeFormat, ShapeKind, ShapeTextAlign, ShapeTextAnchor, Sheet, Theme};
+use deskwerk_sheets_model::{
+    Anchor, AnchorMode, Color, Image, PictureBorder, PictureFormat, Shape, ShapeFormat, ShapeKind, ShapeTextAlign, ShapeTextAnchor, Sheet, Theme,
+};
 
 use crate::IoError;
 use crate::read::Ctx;
@@ -168,7 +170,8 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                     };
                     let alt = obj.path(&["nvPicPr", "cNvPr"]).and_then(|c| c.attr("descr")).unwrap_or("").to_string();
                     let id = cx.next_object_id();
-                    sheet.images.push(Image { id, anchor, data: data.into(), mime: mime_for(&target).to_string(), alt });
+                    let format = read_picture_format(obj);
+                    sheet.images.push(Image { id, anchor, data: data.into(), mime: mime_for(&target).to_string(), alt, format });
                 }
                 "graphicFrame" => {
                     let Some(gd) = obj.path(&["graphic", "graphicData"]) else { continue };
@@ -213,6 +216,33 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
         }
     }
     Ok(())
+}
+
+/// A picture's outline (`xdr:spPr/a:ln`, not `a:noFill`) and outer shadow (`a:effectLst/a:outerShdw`).
+fn read_picture_format(pic: &El) -> PictureFormat {
+    let sp = pic.child("spPr");
+    let border = sp.and_then(|sp| sp.child("ln")).filter(|l| l.child("noFill").is_none()).and_then(|l| {
+        let color = l.child("solidFill").and_then(dml_color)?;
+        // Width in EMU (12700 per point); Excel's default hairline is 0.75 pt.
+        let width = l.attr_f64("w").filter(|w| w.is_finite()).map_or(0.75, |w| (w / 12700.0).clamp(0.0, 100.0)) as f32;
+        Some(PictureBorder { color, width })
+    });
+    let shadow = sp.and_then(|sp| sp.child("effectLst")).is_some_and(|e| e.child("outerShdw").is_some());
+    PictureFormat { border, shadow, ..PictureFormat::default() }
+}
+
+/// A picture's outline and effects inside `xdr:spPr`, after its geometry.
+fn picture_format_xml(f: &PictureFormat, theme: &Theme) -> String {
+    let mut s = String::new();
+    if let Some(b) = &f.border {
+        let c = srgb(&b.color, theme).unwrap_or_else(|| "<a:srgbClr val=\"000000\"/>".into());
+        let w = ((b.width.clamp(0.0, 100.0) as f64) * 12700.0).round() as i64;
+        let _ = write!(s, "<a:ln w=\"{w}\"><a:solidFill>{c}</a:solidFill></a:ln>");
+    }
+    if f.shadow {
+        s.push_str("<a:effectLst><a:outerShdw blurRad=\"50800\" dist=\"38100\" dir=\"2700000\" algn=\"tl\" rotWithShape=\"0\"><a:prstClr val=\"black\"><a:alpha val=\"40000\"/></a:prstClr></a:outerShdw></a:effectLst>");
+    }
+    s
 }
 
 fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
@@ -471,10 +501,11 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
                 s.push_str(&open);
                 let _ = write!(
                     s,
-                    "<xdr:pic><xdr:nvPicPr><xdr:cNvPr id=\"{id}\" name=\"Picture {}\" descr=\"{}\"/><xdr:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed=\"{rid}\"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr>{}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>",
+                    "<xdr:pic><xdr:nvPicPr><xdr:cNvPr id=\"{id}\" name=\"Picture {}\" descr=\"{}\"/><xdr:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed=\"{rid}\"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr>{}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>{}</xdr:spPr></xdr:pic>",
                     id - 1,
                     esc_attr(&img.alt),
-                    xfrm(&img.anchor, "a:xfrm")
+                    xfrm(&img.anchor, "a:xfrm"),
+                    picture_format_xml(&img.format, theme)
                 );
             }
             Obj::Chart(ch, rid) if crate::chartex::is_chartex(ch.kind) => {

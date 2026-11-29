@@ -328,6 +328,36 @@ pub enum Icon {
     GetData,
     /// Flash Fill: a column and a lightning bolt.
     FlashFill,
+    /// Remove Background: a figure over a transparency checkerboard.
+    RemoveBackground,
+    /// Picture Corrections: a half-dark sun (brightness and contrast).
+    Corrections,
+    /// Picture Color: three overlapping colour discs over a colour bar.
+    PictureColor,
+    /// Picture Transparency: a square seen through a see-through one.
+    Transparency,
+    /// Reset Picture: a photo with a circular arrow.
+    ResetPicture,
+    /// Picture Styles: a framed photo with a drop shadow.
+    PictureStyles,
+    /// Picture Border: a photo in a coloured outline.
+    PictureBorder,
+    /// Picture Effects: a photo with a sparkle.
+    PictureEffects,
+    /// Alt Text: a speech bubble reading "Alt".
+    AltText,
+    /// Bring Forward: the front one of two squares, with an up arrow.
+    BringForward,
+    /// Send Backward: the back one of two squares, with a down arrow.
+    SendBackward,
+    /// Selection Pane: a pane listing objects.
+    SelectionPane,
+    /// Crop: two interlocking crop marks.
+    Crop,
+    /// Picture height: a frame with a vertical double arrow.
+    PictureHeight,
+    /// Picture width: a frame with a horizontal double arrow.
+    PictureWidth,
     /// An account: head and shoulders.
     Person,
 }
@@ -1317,6 +1347,98 @@ fn paint_with(p: &Painter, rect: Rect, icon: Icon, c: Color32, pal: &Palette) {
                 Stroke::new(1.15 * g.s.clamp(1.0, 2.0), c),
             ));
         }
+        Icon::RemoveBackground => {
+            g.rect(2.0, 2.0, 12.0, 12.0, Some(paper), None);
+            for (i, j) in (0..6).flat_map(|i| (0..6).map(move |j| (i, j))).filter(|(i, j)| (i + j) % 2 == 0) {
+                g.rect(2.0 + i as f32 * 2.0, 2.0 + j as f32 * 2.0, 2.0, 2.0, Some(light.gamma_multiply(0.5)), None);
+            }
+            g.circle(8.0, 6.5, 2.3, Some(blue), None);
+            g.poly(&[(4.0, 14.0), (5.5, 10.0), (10.5, 10.0), (12.0, 14.0)], blue);
+            g.rect(2.0, 2.0, 12.0, 12.0, None, Some(c));
+        }
+        Icon::Corrections => {
+            for k in 0..8 {
+                let (sin, cos) = (std::f32::consts::FRAC_PI_4 * k as f32).sin_cos();
+                g.line(&[(8.0 + 4.8 * cos, 8.0 + 4.8 * sin), (8.0 + 6.8 * cos, 8.0 + 6.8 * sin)], orange, 1.2);
+            }
+            g.circle(8.0, 8.0, 3.6, Some(yellow), None);
+            let dark: Vec<(f32, f32)> = (0..=8)
+                .map(|i| {
+                    let (sin, cos) = (std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * i as f32 / 8.0).sin_cos();
+                    (8.0 + 3.6 * cos, 8.0 + 3.6 * sin)
+                })
+                .collect();
+            g.poly(&dark, light);
+            g.circle(8.0, 8.0, 3.6, None, Some(c));
+        }
+        Icon::PictureColor => {
+            g.circle(5.8, 5.5, 3.4, Some(red.gamma_multiply(0.85)), None);
+            g.circle(10.2, 5.5, 3.4, Some(green.gamma_multiply(0.85)), None);
+            g.circle(8.0, 9.3, 3.4, Some(blue.gamma_multiply(0.85)), None);
+            g.rect(1.5, 13.5, 13.0, 2.0, Some(purple), None);
+        }
+        Icon::Transparency => {
+            g.rect(1.5, 1.5, 8.5, 8.5, Some(blue), Some(c));
+            g.rect(6.0, 6.0, 8.5, 8.5, Some(paper.gamma_multiply(0.55)), None);
+            for (i, j) in (0..4).flat_map(|i| (0..4).map(move |j| (i, j))).filter(|(i, j)| (i + j) % 2 == 1) {
+                g.rect(6.0 + i as f32 * 2.125, 6.0 + j as f32 * 2.125, 2.125, 2.125, Some(light.gamma_multiply(0.35)), None);
+            }
+            g.rect(6.0, 6.0, 8.5, 8.5, None, Some(c));
+        }
+        Icon::ResetPicture => {
+            photo(&g, (1.5, 2.0, 11.0, 9.0), [c, pal.wash(Cat::Blue), green, yellow]);
+            refresh(&g, 11.5, 11.5, 2.8, blue, paper);
+        }
+        Icon::PictureStyles => {
+            g.rect(3.5, 4.0, 11.0, 10.5, Some(light), None);
+            g.rect(1.5, 2.0, 11.0, 10.5, Some(paper), Some(c));
+            photo(&g, (3.0, 3.5, 8.0, 7.5), [light, pal.wash(Cat::Blue), green, yellow]);
+        }
+        Icon::PictureBorder => {
+            photo(&g, (2.5, 2.0, 11.0, 9.0), [c, pal.wash(Cat::Blue), green, yellow]);
+            g.closed(&[(1.8, 1.3), (14.2, 1.3), (14.2, 11.7), (1.8, 11.7)], orange, 1.4);
+            g.rect(1.5, 13.5, 13.0, 2.0, Some(orange), None);
+        }
+        Icon::PictureEffects => {
+            photo(&g, (1.5, 1.5, 10.5, 8.5), [c, pal.wash(Cat::Blue), green, yellow]);
+            star(&g, 11.5, 11.5, 3.8, Some(yellow), orange);
+        }
+        Icon::AltText => {
+            bubble(&g, 1.5, 2.0, 14.5, 10.5, paper, c);
+            g.text(8.0, 6.3, "Alt", 6.0, blue, (true, false));
+        }
+        Icon::BringForward => {
+            g.rect(1.5, 1.5, 8.0, 8.0, Some(paper), Some(light));
+            g.rect(4.5, 4.5, 8.0, 8.0, Some(blue), Some(c));
+            arrow(&g, (14.5, 13.0), (14.5, 1.5), c);
+        }
+        Icon::SendBackward => {
+            g.rect(1.5, 1.5, 8.0, 8.0, Some(blue), Some(c));
+            g.rect(4.5, 4.5, 8.0, 8.0, Some(paper), Some(light));
+            arrow(&g, (14.5, 1.5), (14.5, 13.0), c);
+        }
+        Icon::SelectionPane => {
+            window(&g, 1.5, 2.0, 13.0, 12.0, c, blue, paper);
+            for y in [7.0, 9.5, 12.0] {
+                g.stroke(&[(3.5, y), (9.5, y)], light);
+                g.circle(12.0, y, 0.9, Some(c), None);
+            }
+        }
+        Icon::Crop => {
+            g.rect(4.0, 4.0, 8.0, 8.0, Some(pal.wash(Cat::Blue)), None);
+            g.line(&[(4.0, 0.5), (4.0, 12.0), (15.5, 12.0)], c, 1.6);
+            g.line(&[(0.5, 4.0), (12.0, 4.0), (12.0, 15.5)], c, 1.6);
+        }
+        Icon::PictureHeight => {
+            photo(&g, (6.5, 3.0, 8.0, 10.0), [c, pal.wash(Cat::Blue), green, yellow]);
+            arrow(&g, (3.0, 8.0), (3.0, 1.5), blue);
+            arrow(&g, (3.0, 8.0), (3.0, 14.5), blue);
+        }
+        Icon::PictureWidth => {
+            photo(&g, (3.0, 6.5, 10.0, 8.0), [c, pal.wash(Cat::Blue), green, yellow]);
+            arrow(&g, (8.0, 3.0), (1.5, 3.0), blue);
+            arrow(&g, (8.0, 3.0), (14.5, 3.0), blue);
+        }
         Icon::Folder => {
             g.poly(&[(1.5, 4.0), (6.0, 4.0), (7.5, 5.5), (14.5, 5.5), (14.5, 13.0), (1.5, 13.0)], yellow);
         }
@@ -1554,6 +1676,17 @@ fn magnifier(g: &G<'_>, x: f32, y: f32, r: f32, c: Color32, fill: Option<Color32
     g.circle(x, y, r, fill, Some(c));
     let d = r * std::f32::consts::FRAC_1_SQRT_2;
     g.line(&[(x + d, y + d), (x + d + 4.0, y + d + 4.0)], c, 1.7);
+}
+
+/// A small photo inside (`x`, `y`, `w`, `h`): a framed sky with hills and a sun, in the colours
+/// (frame, sky, hills, sun).
+fn photo(g: &G<'_>, (x, y, w, h): (f32, f32, f32, f32), [c, sky, hill, sun]: [Color32; 4]) {
+    g.rect(x, y, w, h, Some(sky), None);
+    let b = y + h - 0.5;
+    g.poly(&[(x + 0.5, b), (x + w * 0.42, y + h * 0.4), (x + w * 0.75, b)], hill);
+    g.poly(&[(x + w * 0.5, b), (x + w * 0.78, y + h * 0.58), (x + w - 0.5, b)], hill);
+    g.circle(x + w * 0.76, y + h * 0.27, (w.min(h) * 0.11).max(0.8), Some(sun), None);
+    g.rect(x, y, w, h, None, Some(c));
 }
 
 /// A red cross centred on (`x`, `y`): delete, remove.

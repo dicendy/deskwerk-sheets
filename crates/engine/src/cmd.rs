@@ -15,6 +15,7 @@ pub mod formulas;
 pub mod insert;
 pub mod inspect;
 pub mod macros;
+pub mod picture;
 pub mod pivot;
 pub mod print;
 pub mod python;
@@ -185,6 +186,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(forecast::specs());
         v.extend(analysis::specs());
         v.extend(print::specs());
+        v.extend(picture::specs());
         v
     })
 }

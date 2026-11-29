@@ -1,4 +1,5 @@
-//! A contextual ribbon tab (Table Design, Chart Design) only exists while its object is selected.
+//! A contextual ribbon tab (Table Design, Chart Design, Picture Format) only exists while its object
+//! is selected.
 //! The tab remembered in the saved UI state, or left behind when the selection moves away, must
 //! not leave the ribbon blank: it falls back to Home.
 
@@ -119,4 +120,66 @@ fn a_second_window_does_not_reset_the_first_windows_table_design_tab() {
     let d = h.state().session.active().unwrap();
     assert_eq!(d.selection.active.a1(), "A2", "the first window still selects a cell in the table");
     assert!(d.wb.active().unwrap().table_at(d.selection.active).is_some(), "the table is still there");
+}
+
+fn session_with_picture() -> (Session, u32) {
+    let image = image::RgbaImage::from_pixel(40, 30, image::Rgba([40, 120, 200, 255]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let mut session = Session::new();
+    session.new_workbook();
+    let base64 = deskwerk_sheets_engine::io::base64_encode(&png.into_inner());
+    let id = session.execute("insert.picture", json!({"base64": base64, "at": "B2"})).unwrap()["image"].as_u64().unwrap() as u32;
+    (session, id)
+}
+
+/// The centre of the first painted text that starts with `prefix`.
+fn text_center(h: &Harness, prefix: &str) -> Option<egui::Pos2> {
+    h.output().shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Text(t) if t.galley.job.text.starts_with(prefix) => Some(t.pos + t.galley.size() / 2.0),
+        _ => None,
+    })
+}
+
+fn click(h: &mut Harness, pos: egui::Pos2) {
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(1);
+    }
+}
+
+#[test]
+fn a_saved_picture_format_tab_without_a_picture_opens_on_home() {
+    let (session, _) = session_with_picture();
+    let h = app_restored_on("Picture Format", session);
+    assert_eq!(h.state().ui.ribbon_tab, "Home", "nothing is selected");
+}
+
+/// Selecting a picture adds Picture Format; its buttons run on that picture; deselecting it goes
+/// back to Home.
+#[test]
+fn picture_format_shows_while_a_picture_is_selected_and_runs_on_it() {
+    let (session, id) = session_with_picture();
+    let mut h = harness(session);
+    assert!(text_center(&h, "Picture Format").is_none(), "no tab before a picture is selected");
+    h.state_mut().select_object_id(Some(id));
+    h.run_steps(2);
+    let tab = text_center(&h, "Picture Format").expect("the Picture Format tab is painted");
+    click(&mut h, tab);
+    h.run_steps(2);
+    assert_eq!(h.state().ui.ribbon_tab, "Picture Format");
+    let remove = text_center(&h, "Remove").expect("Remove Background is on the tab");
+    click(&mut h, remove);
+    h.run_steps(2);
+    let picture = |h: &Harness| h.state().session.active().unwrap().wb.active().unwrap().images.iter().find(|i| i.id == id).cloned().unwrap();
+    assert!(picture(&h).format.remove_background, "Remove Background ran on the selected picture");
+    h.state_mut().select_object_id(None);
+    h.run_steps(2);
+    assert_eq!(h.state().ui.ribbon_tab, "Home");
+    assert!(text_center(&h, "Picture Format").is_none());
 }

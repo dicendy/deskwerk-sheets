@@ -354,6 +354,7 @@ fn sample() -> Workbook {
         data: png.into(),
         mime: "image/png".into(),
         alt: "Logo \"x\"".into(),
+        format: Default::default(),
     });
     s.shapes.push(Shape {
         math: Default::default(),
@@ -1804,4 +1805,32 @@ fn core_properties_keep_dates_and_who_saved_last() {
     let saved = core_of(&wb);
     assert!(!saved.contains("dcterms:created") && saved.contains("dcterms:modified"), "{saved}");
     assert!(!saved.contains("Jane Example"), "{saved}");
+}
+
+/// Picture Format's outline and shadow are saved as the picture's DrawingML `a:ln` and
+/// `a:effectLst` and read back; a picture without them gets neither.
+#[test]
+fn picture_border_and_shadow_roundtrip() {
+    let mut wb = Workbook::new();
+    let picture = |id: u32, cell: &str, format: PictureFormat| Image {
+        id,
+        anchor: Anchor { cell: at(cell), dx: 0.0, dy: 0.0, width: 120.0, height: 80.0, mode: AnchorMode::MoveOnly },
+        data: b"\x89PNG\r\n\x1a\n0000IHDRfake".to_vec().into(),
+        mime: "image/png".into(),
+        alt: String::new(),
+        format,
+    };
+    let framed = PictureFormat { border: Some(PictureBorder { color: Color::Rgb(0xC00000), width: 2.5 }), shadow: true, ..PictureFormat::default() };
+    let sheet = wb.sheet_mut(0).unwrap();
+    sheet.images.push(picture(1, "B2", framed));
+    sheet.images.push(picture(2, "H2", PictureFormat::default()));
+    let bytes = write_xlsx(&wb).unwrap();
+    let (back, _) = read_xlsx(&bytes).unwrap();
+    let images = &back.sheet(0).unwrap().images;
+    assert_eq!(images.len(), 2);
+    let by_cell = |cell: &str| images.iter().find(|i| i.anchor.cell == at(cell)).unwrap();
+    let f = &by_cell("B2").format;
+    assert_eq!(f.border, Some(PictureBorder { color: Color::Rgb(0xC00000), width: 2.5 }));
+    assert!(f.shadow);
+    assert_eq!(by_cell("H2").format, PictureFormat::default());
 }

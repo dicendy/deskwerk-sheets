@@ -358,10 +358,20 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Workboo
             continue;
         }
         let start = p.add(egui::Shape::Noop);
+        if im.format.shadow {
+            // Excel's Offset: Bottom Right outer shadow, 3 pt away at 45°.
+            let d = 2.8 * geo.z;
+            p.rect_filled(r.translate(vec2(d, d)), 0.0, Color32::from_black_alpha(90));
+        }
         if let Some(tex) = crate::floating_pictures::texture(p.ctx(), doc, im, r) {
             p.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         } else {
             p.rect_filled(r, 0.0, Tokens::get(p.ctx()).sheet_track);
+        }
+        if let Some(b) = im.format.border {
+            // The outline straddles the picture's edge; points are 4/3 px at 100%.
+            let color = b.color.resolve(&wb.theme).map_or(Color32::BLACK, theme::color32);
+            p.rect_stroke(r, 0.0, Stroke::new((b.width * 4.0 / 3.0 * geo.z).max(1.0), color), egui::StrokeKind::Middle);
         }
         done(start, r);
     }

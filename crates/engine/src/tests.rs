@@ -3684,6 +3684,7 @@ fn add_image(s: &mut Session, cell: &str, mode: deskwerk_sheets_model::AnchorMod
         data: tiny_png().into(),
         mime: "image/png".into(),
         alt: String::new(),
+        format: Default::default(),
     });
     id
 }

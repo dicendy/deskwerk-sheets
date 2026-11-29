@@ -157,6 +157,11 @@ impl SheetApp {
         self.selected_object.filter(|o| o.kind == ObjKind::Chart).map(|o| o.id)
     }
 
+    /// The selected object's id when it is a floating picture (the Picture Format tab).
+    pub fn selected_picture(&self) -> Option<u32> {
+        self.selected_object.filter(|o| o.kind == ObjKind::Image).map(|o| o.id)
+    }
+
     /// Selects the object with id `id` on the active sheet, whatever its kind; `None` (or an id
     /// that is not there) clears the selection.
     pub fn select_object_id(&mut self, id: Option<u32>) {

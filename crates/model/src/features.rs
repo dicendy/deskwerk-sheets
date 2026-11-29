@@ -667,6 +667,97 @@ pub struct Image {
     pub data: std::sync::Arc<Vec<u8>>,
     pub mime: String,
     pub alt: String,
+    /// Picture Format settings (corrections, colour, transparency, crop, border, shadow).
+    #[serde(default, skip_serializing_if = "PictureFormat::is_default")]
+    pub format: PictureFormat,
+}
+
+/// How a floating picture is formatted (Excel's Picture Format tab). The corrections, colour,
+/// transparency, background removal and crop are baked into [`Image::data`] from `original`, so
+/// whatever draws or saves the picture uses its bytes as they are and every change is recomputed
+/// from the untouched picture; the border and the shadow are drawn around it and saved as
+/// DrawingML (`a:ln`, `a:outerShdw`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PictureFormat {
+    /// The picture as inserted, while `data` holds an adjusted copy (`None` while it has none).
+    #[serde(with = "crate::b64::opt", skip_serializing_if = "Option::is_none")]
+    pub original: Option<std::sync::Arc<Vec<u8>>>,
+    /// `original`'s media type.
+    pub original_mime: String,
+    /// Brightness, contrast and sharpness in percent, -100..=100 (negative sharpness softens).
+    pub brightness: i8,
+    pub contrast: i8,
+    pub sharpness: i8,
+    pub recolor: PictureRecolor,
+    /// Colour saturation in percent, 0..=400 (100 is the picture's own).
+    pub saturation: u16,
+    /// Transparency in percent, 0..=100.
+    pub transparency: u8,
+    /// Remove Background: the area joined to the picture's edge in the corner colour is cleared.
+    pub remove_background: bool,
+    /// The share of the original cut off at the left, top, right and bottom, each 0..1.
+    pub crop: [f32; 4],
+    /// Picture Border; `None` is No Outline.
+    pub border: Option<PictureBorder>,
+    /// Picture Effects › Shadow: an outer shadow at the lower right.
+    pub shadow: bool,
+}
+
+impl Default for PictureFormat {
+    fn default() -> Self {
+        PictureFormat {
+            original: None,
+            original_mime: String::new(),
+            brightness: 0,
+            contrast: 0,
+            sharpness: 0,
+            recolor: PictureRecolor::None,
+            saturation: 100,
+            transparency: 0,
+            remove_background: false,
+            crop: [0.0; 4],
+            border: None,
+            shadow: false,
+        }
+    }
+}
+
+impl PictureFormat {
+    pub fn is_default(&self) -> bool {
+        *self == PictureFormat::default()
+    }
+
+    /// Whether anything is baked into the picture's bytes (so `original` is needed).
+    pub fn adjusts_pixels(&self) -> bool {
+        let d = PictureFormat::default();
+        self.brightness != 0
+            || self.contrast != 0
+            || self.sharpness != 0
+            || self.recolor != d.recolor
+            || self.saturation != d.saturation
+            || self.transparency != 0
+            || self.remove_background
+            || self.crop != d.crop
+    }
+}
+
+/// Picture Format › Color › Recolor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PictureRecolor {
+    #[default]
+    None,
+    Grayscale,
+    Sepia,
+    Washout,
+    BlackAndWhite,
+}
+
+/// A picture's outline: colour and width in points.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PictureBorder {
+    pub color: Color,
+    pub width: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1173,6 +1264,48 @@ mod tests {
         let legacy: Chart = serde_json::from_value(json).expect("deserialize legacy chart");
         assert_eq!(legacy.hole_size, 50, "documents saved before hole_size existed keep the old 50% hole");
         assert_eq!(chart.hole_size, 75, "new charts keep Excel's 75% default");
+    }
+
+    #[test]
+    fn picture_format_round_trips_and_a_plain_picture_saves_without_it() {
+        let plain = Image {
+            id: 3,
+            anchor: Anchor::default(),
+            data: std::sync::Arc::new(vec![1, 2, 3]),
+            mime: "image/png".into(),
+            alt: "Logo".into(),
+            format: PictureFormat::default(),
+        };
+        let json = serde_json::to_value(&plain).expect("serialize plain picture");
+        assert!(json.get("format").is_none(), "an unformatted picture keeps the old file shape");
+        let back: Image = serde_json::from_value(json).expect("deserialize plain picture");
+        assert_eq!(back, plain);
+
+        let formatted = Image {
+            format: PictureFormat {
+                original: Some(std::sync::Arc::new(vec![9, 8, 7])),
+                original_mime: "image/jpeg".into(),
+                brightness: 20,
+                contrast: -20,
+                sharpness: 50,
+                recolor: PictureRecolor::Sepia,
+                saturation: 200,
+                transparency: 50,
+                remove_background: true,
+                crop: [0.1, 0.0, 0.25, 0.5],
+                border: Some(PictureBorder { color: Color::Rgb(0x00C0_0000), width: 2.5 }),
+                shadow: true,
+            },
+            ..plain
+        };
+        assert!(formatted.format.adjusts_pixels());
+        let text = serde_json::to_string(&formatted).expect("serialize formatted picture");
+        let back: Image = serde_json::from_str(&text).expect("deserialize formatted picture");
+        assert_eq!(back, formatted);
+
+        let border_only = PictureFormat { border: Some(PictureBorder { color: Color::Rgb(0), width: 1.0 }), ..PictureFormat::default() };
+        assert!(!border_only.adjusts_pixels(), "a border is drawn around the picture, not baked into it");
+        assert!(!border_only.is_default());
     }
 }
 

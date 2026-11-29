@@ -23,13 +23,15 @@ const MIN_TEXTURE_SIDE: u32 = 64;
 const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
 const MAX_CACHE_ITEMS: usize = 4096;
 
-/// A picture: its workbook, its object id there, and its size in bytes (object ids are per
-/// workbook, so two open workbooks can both have a picture 1).
+/// A picture: its workbook, its object id there, and its bytes' size and address (object ids are
+/// per workbook, so two open workbooks can both have a picture 1; Picture Format replaces a
+/// picture's bytes under the same id, and undo copies share them).
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 struct Key {
     doc: u64,
     id: u32,
     len: usize,
+    addr: usize,
 }
 
 #[derive(Default)]
@@ -159,7 +161,7 @@ pub(crate) fn forget_closed(ctx: &egui::Context, open: &[u64]) {
 pub(crate) fn texture(ctx: &egui::Context, doc: u64, image: &Image, rect: egui::Rect) -> Option<TextureHandle> {
     let px = (rect.width().max(rect.height()) * ctx.pixels_per_point()).ceil();
     let want = if px.is_finite() && px > 0.0 { px.min(u32::MAX as f32) as u32 } else { 1 };
-    let key = Key { doc, id: image.id, len: image.data.len() };
+    let key = Key { doc, id: image.id, len: image.data.len(), addr: image.data.as_ptr().addr() };
     cache(ctx).lock().unwrap_or_else(std::sync::PoisonError::into_inner).texture(ctx, key, &image.data, want)
 }
 
@@ -175,7 +177,7 @@ mod tests {
     }
 
     fn key(doc: u64, id: u32, data: &[u8]) -> Key {
-        Key { doc, id, len: data.len() }
+        Key { doc, id, len: data.len(), addr: data.as_ptr().addr() }
     }
 
     /// Runs one frame, so the frame number moves on as it does when the app paints.
