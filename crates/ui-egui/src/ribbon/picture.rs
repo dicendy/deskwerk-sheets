@@ -180,7 +180,7 @@ fn alt_text(app: &mut SheetApp, ui: &mut Ui, p: &Shown) {
     let resp = big_button(ui, Icon::AltText, "Alt\nText", "Alt Text", false);
     egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         ui.label(app.ui.language.tr("Describe this picture for people who can't see it"));
-        let field = egui::Id::new(("deskwerk-sheets.picture_alt", p.id));
+        let field = egui::Id::unique(("deskwerk-sheets.picture_alt", p.id));
         if let Some(text) = crate::widgets::committed_text(ui, field, &p.alt, Some(260.0))
             && text != p.alt
         {
@@ -243,7 +243,7 @@ fn dimension(app: &mut SheetApp, ui: &mut Ui, id: u32, (icon, label, key): (Icon
         let _ = resp.on_hover_text(lang.tr(label));
         let number = format!("{:.2}", px / PX_PER_CM);
         let current = format!("{} {}", if comma { number.replace('.', ",") } else { number }, lang.tr("cm"));
-        let field = egui::Id::new(("deskwerk-sheets.picture_size", id, key));
+        let field = egui::Id::unique(("deskwerk-sheets.picture_size", id, key));
         if let Some(text) = crate::widgets::committed_text(ui, field, &current, Some(72.0))
             && text != current
             && let Some(cm) = parse_cm(&text)
