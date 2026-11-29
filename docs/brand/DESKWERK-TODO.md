@@ -59,11 +59,34 @@ plain files in every package (MSI install folder, macOS `Contents/Resources`, Li
   (`crates/ui-egui/src/lib.rs`): id `deskwerk-sheets`, repo `dicendy/deskwerk-sheets`, so it only
   asks `https://api.github.com/repos/dicendy/deskwerk-sheets/releases`. The AppImage update
   information points at the same releases.
-- craft-update (storytold/craft-libs) still assumes upstream conventions when it looks for an
-  installed copy to replace: publisher `Learning Machines LLC` for MSIs, bundle id
-  `ai.storyteller.<id>` on macOS. So in-place install from the update prompt may not find
-  Deskwerk installs and fall back to a download. Fixing it needs a craft-update change (or
-  disabling the menu item).
+- craft-update is vendored in `crates/update` (from storytold/craft-libs at `c5a1cbfb`, MIT OR
+  Apache-2.0; licence files and NOTICE in that folder) because it had no settings for the
+  installer identity. `UPDATE_APP` now gives it ours, the same strings the packages write: MSI
+  publisher `Deskwerk`, folder `Deskwerk\Sheets`, registry `Software\Deskwerk\Sheets`
+  (`InstallDir`), bundle id `eu.deskwerk.Sheets` (macOS, Flatpak, Linux desktop entry) and plist key
+  `DeskwerkSheetsVersion`. A test in `crates/ui-egui/src/lib.rs` reads them back from `packaging/`.
+- In-place install needs signed releases: on Windows the updater refuses to run an installer that
+  has no Authenticode signature, and on macOS one without our Developer ID team. Until the
+  signing secrets above are set (and `apple_team` in `UPDATE_APP` carries `APPLE_TEAM_ID`), the
+  prompt offers Download and says why; the note is English only. Linux AppImage, .deb/.rpm and
+  Flatpak installs are matched by our ids.
+- Moving an upstream-style per-user MSI copy to a per-machine one (`msi_migrate`) still uses
+  craft-update's defaults; a per-user Deskwerk Sheets copy stays per-user.
+- The vendored crate's tests, fixtures and its built-in list of suite apps keep upstream's names
+  (third-party code, kept close to the source so changes can be compared).
+
+## Picture Format tab
+
+Selecting a picture shows the Picture Format contextual tab: Remove Background, Corrections,
+Color, Transparency, Reset Picture, Picture Styles, Border, Effects, Alt Text, Crop and Height and
+Width (`docs/parity-checklist.md`, Picture Format). Still open:
+
+- Artistic Effects, Compress Pictures and Change Picture.
+- Keyboard shortcuts (KeyTips) for the tab.
+- Reset Picture after reopening an XLSX: the original picture and the adjustments are not saved in
+  the file, so Reset only works in the session that made the change.
+- Shadow is drawn sharp, without blur.
+- Crop and brightness/contrast written by other programs are not read from their files yet.
 
 ## Charts
 
