@@ -1,8 +1,9 @@
+use super::captions;
 use super::items::{Acc, FieldItems, build_tree, collect_siblings, is_collapsed, item_label};
 use super::output::{AggMap, CellKind, ColKind, ColSpec, Ctx, Grid, Line, LineKind, Output, RowKind, ValSrc, data_cols_exceed_sheet, flatten_cols};
 use super::{
     CalcSet, CellError, CellRef, HashMap, HashSet, MAX_AXIS_FIELDS, MAX_COLS, MAX_VALUE_FIELDS, PivotDateGroup, PivotField, PivotFilter, PivotFunc,
-    PivotLayout, PivotShowAs, PivotTable, PivotValue, Source, Value, Workbook, read_source,
+    PivotLayout, PivotShowAs, PivotTable, PivotValue, ReportLanguage, Source, Value, Workbook, read_source,
 };
 
 /// Why Show Details turns a cell down when it isn't a value cell of a PivotTable (the front end
@@ -185,23 +186,39 @@ struct HeaderInput<'a> {
     k: usize,
     l: usize,
     headers_on: bool,
+    lang: ReportLanguage,
 }
 
 fn write_headers(g: &mut Grid, input: HeaderInput<'_>) -> Result<(), String> {
-    let HeaderInput { vals, row_fields, col_fields, col_items, col_fmts, vpos, data_cols, specs, row_levels, compact, on_rows, k, l, headers_on } =
-        input;
+    let HeaderInput {
+        vals,
+        row_fields,
+        col_fields,
+        col_items,
+        col_fmts,
+        vpos,
+        data_cols,
+        specs,
+        row_levels,
+        compact,
+        on_rows,
+        k,
+        l,
+        headers_on,
+        lang,
+    } = input;
     let val_name = |vi: usize| vals.get(vi).map(|(_, v)| v.name.clone()).unwrap_or_default();
     let row_header = |g: &mut Grid, r: usize| {
         if row_levels == 0 || !headers_on {
             return;
         }
         if compact {
-            g.set(r, 0, Value::text("Row Labels"), CellKind::Header, 0, None);
+            g.set(r, 0, Value::text(captions::row_labels(lang)), CellKind::Header, 0, None);
         } else {
             // One column per row field, Σ Values ("Values") at its place.
             let mut names: Vec<&str> = row_fields.iter().map(|f| f.source_col.as_str()).collect();
             if let Some(p) = vpos {
-                names.insert(p.min(names.len()), "Values");
+                names.insert(p.min(names.len()), captions::values(lang));
             }
             for (i, name) in names.into_iter().enumerate() {
                 g.set(r, i, Value::text(name), CellKind::Header, 0, None);
@@ -217,7 +234,7 @@ fn write_headers(g: &mut Grid, input: HeaderInput<'_>) -> Result<(), String> {
             match vi {
                 Some(vi) => g.set(r, l + j, Value::text(val_name(*vi)), CellKind::Header, 0, None),
                 // Values on rows, no column field: the one data column is the grand total.
-                None if on_rows => g.set(r, l + j, Value::text("Total"), CellKind::Header, 0, None),
+                None if on_rows => g.set(r, l + j, Value::text(captions::total(lang)), CellKind::Header, 0, None),
                 None => {}
             }
         }
@@ -227,7 +244,11 @@ fn write_headers(g: &mut Grid, input: HeaderInput<'_>) -> Result<(), String> {
             g.set(cap, 0, Value::text(val_name(0)), CellKind::Header, 0, None);
         }
         if headers_on {
-            let caption = if compact { "Column Labels".to_string() } else { col_fields.first().map(|f| f.source_col.clone()).unwrap_or_default() };
+            let caption = if compact {
+                captions::column_labels(lang).to_string()
+            } else {
+                col_fields.first().map(|f| f.source_col.clone()).unwrap_or_default()
+            };
             g.set(cap, l, Value::text(caption), CellKind::Header, 0, None);
         }
         let levels = col_fields.len() + usize::from(k > 1 && !on_rows);
@@ -260,14 +281,14 @@ fn write_headers(g: &mut Grid, input: HeaderInput<'_>) -> Result<(), String> {
                     let label = spec.path.last().and_then(|it| col_items.get(lv).map(|fi| fi.label(*it))).unwrap_or_default();
                     let text = match vi {
                         Some(vi) if k > 1 => format!("{label} {}", val_name(*vi)),
-                        _ => format!("{label} Total"),
+                        _ => captions::item_total(lang, &label),
                     };
                     g.set(first_level + lv, c, Value::text(text), CellKind::ColLabel, 0, None);
                 }
                 ColKind::Grand => {
                     let text = match vi {
-                        Some(vi) if k > 1 => format!("Total {}", val_name(*vi)),
-                        _ => "Grand Total".to_string(),
+                        Some(vi) if k > 1 => captions::value_total(lang, &val_name(*vi)),
+                        _ => captions::grand_total(lang).to_string(),
                     };
                     g.set(first_level, c, Value::text(text), CellKind::ColLabel, 0, None);
                 }
@@ -444,6 +465,7 @@ fn data_columns(specs: &[ColSpec], has_column_fields: bool, on_rows: bool, value
 }
 
 pub(super) fn compute_from(wb: &Workbook, pt: &PivotTable, src: &Source, mut probe: Option<&mut Probe>) -> Result<Output, String> {
+    let lang = wb.report_language();
     let fmt_of = |c: usize| src.formats.get(c).cloned().unwrap_or_else(|| "General".into());
     let rows: Vec<(usize, &PivotField)> = pt.rows.iter().filter_map(|f| src.col(&f.source_col).map(|c| (c, f))).collect();
     let cols: Vec<(usize, &PivotField)> = pt.columns.iter().filter_map(|f| src.col(&f.source_col).map(|c| (c, f))).collect();
@@ -513,7 +535,7 @@ pub(super) fn compute_from(wb: &Workbook, pt: &PivotTable, src: &Source, mut pro
     let level0: Vec<u32> = row_tree.iter().map(|n| n.item).collect();
 
     let val_names: Vec<String> = vals.iter().map(|(_, v)| v.name.clone()).collect();
-    let ctx = Ctx { pt, rows: row_fields.clone(), row_items, row_fmts: row_fmts.clone(), vpos, val_names: val_names.clone() };
+    let ctx = Ctx { pt, rows: row_fields.clone(), row_items, row_fmts: row_fmts.clone(), vpos, val_names: val_names.clone(), lang };
     let mut lines: Vec<Line> = Vec::new();
     if row_levels == 0 {
         lines.push(Line { kind: LineKind::Item(false), leaf: true, path: vec![], values: true, labels: vec![], vi: None });
@@ -534,9 +556,9 @@ pub(super) fn compute_from(wb: &Workbook, pt: &PivotTable, src: &Source, mut pro
                 vi,
             };
             if on_rows {
-                lines.extend(val_names.iter().enumerate().map(|(vi, name)| grand(format!("Total {name}"), Some(vi))));
+                lines.extend(val_names.iter().enumerate().map(|(vi, name)| grand(captions::value_total(lang, name), Some(vi))));
             } else {
-                lines.push(grand("Grand Total".into(), None));
+                lines.push(grand(captions::grand_total(lang).into(), None));
             }
         }
     }
@@ -617,6 +639,7 @@ pub(super) fn compute_from(wb: &Workbook, pt: &PivotTable, src: &Source, mut pro
             k,
             l,
             headers_on: pt.show_headers,
+            lang,
         },
     )?;
     let val_name = |vi: usize| vals.get(vi).map(|(_, value)| value.name.clone()).unwrap_or_default();
@@ -658,7 +681,7 @@ pub(super) fn compute_from(wb: &Workbook, pt: &PivotTable, src: &Source, mut pro
             {
                 parts.push(val_name(*vi));
             } else if parts.is_empty() {
-                parts.push("Total".into());
+                parts.push(captions::total(lang).into());
             }
             Some(((l + j) as u32, parts.join(" - ")))
         })

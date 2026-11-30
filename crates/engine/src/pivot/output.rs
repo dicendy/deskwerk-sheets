@@ -1,7 +1,8 @@
+use super::captions;
 use super::items::{Acc, FieldItems, Node, is_collapsed};
 use super::{
-    BorderLine, BorderStyle, Color, Fill, HAlign, HashMap, MAX_COLS, MAX_OUTPUT_CELLS, MAX_ROWS, NumFmt, PivotField, PivotLayout, PivotTable, Style,
-    Value,
+    BorderLine, BorderStyle, Color, Fill, HAlign, HashMap, MAX_COLS, MAX_OUTPUT_CELLS, MAX_ROWS, NumFmt, PivotField, PivotLayout, PivotTable,
+    ReportLanguage, Style, Value,
 };
 
 // ---------------------------------------------------------------- output
@@ -135,6 +136,8 @@ pub(super) struct Ctx<'a> {
     pub(super) vpos: Option<usize>,
     /// Value field captions.
     pub(super) val_names: Vec<String>,
+    /// The language of the subtotal captions.
+    pub(super) lang: ReportLanguage,
 }
 
 impl Ctx<'_> {
@@ -249,7 +252,7 @@ impl Ctx<'_> {
                         leaf: false,
                         path: prefix.clone(),
                         values: true,
-                        labels: vec![(col, Value::text(format!("{label} Total")), indent, None)],
+                        labels: vec![(col, Value::text(captions::item_total(self.lang, &label)), indent, None)],
                         vi,
                     });
                 }
@@ -316,7 +319,7 @@ impl Ctx<'_> {
                         leaf: false,
                         path: prefix.clone(),
                         values: true,
-                        labels: vec![(col, Value::text(format!("{label} Total")), 0, None)],
+                        labels: vec![(col, Value::text(captions::item_total(self.lang, &label)), 0, None)],
                         vi,
                     });
                 }

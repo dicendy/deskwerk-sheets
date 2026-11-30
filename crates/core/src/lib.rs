@@ -9,6 +9,7 @@ pub mod date;
 pub mod legacy;
 pub mod locale;
 pub mod parse;
+pub mod report_language;
 pub mod value;
 
 pub use addr::{
@@ -17,4 +18,5 @@ pub use addr::{
 };
 pub use date::DateSystem;
 pub use locale::Locale;
+pub use report_language::ReportLanguage;
 pub use value::{Array, CellError, Value, compare, compare_numbers, compare_text, number_to_text, sort_compare};

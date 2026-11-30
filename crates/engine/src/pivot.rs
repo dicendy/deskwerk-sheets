@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use deskwerk_sheets_core::date::datetime_from_serial;
 pub use deskwerk_sheets_core::quote_sheet;
-use deskwerk_sheets_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, split_sheet};
+use deskwerk_sheets_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, ReportLanguage, Value, split_sheet};
 use deskwerk_sheets_model::{
     BorderLine, BorderStyle, Cell, Chart, Color, Fill, HAlign, NumFmt, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotShowAs,
     PivotSort, PivotTable, PivotValue, Series, Style, StyleId, Workbook,
@@ -18,6 +18,7 @@ use deskwerk_sheets_model::{
 
 use crate::pivot_calc::CalcSet;
 
+pub mod captions;
 mod charts;
 mod compute;
 mod items;

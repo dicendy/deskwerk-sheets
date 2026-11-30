@@ -101,6 +101,47 @@ fn region_by_product_sum_of_sales() {
     assert_eq!(l[0]["values"][0]["name"], "Sum of Sales");
 }
 
+/// The captions a report writes follow the session's report language, as Excel's follow its
+/// interface language; switching the language back renames an automatic value name too.
+#[test]
+fn captions_follow_the_report_language() {
+    use deskwerk_sheets_core::ReportLanguage;
+    let mut s = sales();
+    s.set_report_language(ReportLanguage::De);
+    s.execute("insert.pivotTable", json!({})).unwrap();
+    s.execute("pivot.addField", json!({"field": "Region", "area": "rows"})).unwrap();
+    s.execute("pivot.addField", json!({"field": "Product", "area": "columns"})).unwrap();
+    s.execute("pivot.addField", json!({"field": "Sales", "area": "values"})).unwrap();
+    assert_eq!(text(&s, "A3"), "Summe von Sales");
+    assert_eq!(text(&s, "B3"), "Spaltenbeschriftungen");
+    assert_eq!(text(&s, "A4"), "Zeilenbeschriftungen");
+    assert_eq!(text(&s, "E4"), "Gesamtergebnis");
+    assert_eq!(text(&s, "A8"), "Gesamtergebnis");
+    assert_eq!(val(&s, "E8"), Value::Number(TOTAL));
+
+    // An automatic name follows a function change in the current language.
+    s.set_report_language(ReportLanguage::Ru);
+    s.execute("pivot.valueSettings", json!({"index": 0, "func": "count"})).unwrap();
+    assert_eq!(pt(&s).values[0].name, "Количество по полю Sales");
+    assert_eq!(text(&s, "A4"), "Названия строк");
+    assert_eq!(text(&s, "A8"), "Общий итог");
+
+    s.set_report_language(ReportLanguage::Fr);
+    s.execute("pivot.refresh", json!({})).unwrap();
+    assert_eq!(text(&s, "B3"), "Étiquettes de colonnes");
+    assert_eq!(text(&s, "E4"), "Total général");
+
+    // A name the user typed is kept.
+    s.execute("pivot.valueSettings", json!({"index": 0, "name": "Ventes"})).unwrap();
+    s.execute("pivot.valueSettings", json!({"index": 0, "func": "sum"})).unwrap();
+    assert_eq!(pt(&s).values[0].name, "Ventes");
+
+    // English stays the default.
+    let mut s = sales();
+    s.execute("insert.pivotTable", json!({"rows": ["Region"], "values": ["Sales"]})).unwrap();
+    assert_eq!(text(&s, "A3"), "Row Labels");
+}
+
 #[test]
 fn multiple_value_fields_make_a_values_dimension() {
     let mut s = sales();

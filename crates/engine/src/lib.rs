@@ -534,6 +534,8 @@ pub struct Session {
     /// The number locale every open workbook is shown in ([`Session::set_locale`],
     /// `app.locale.set`).
     locale: deskwerk_sheets_core::Locale,
+    /// The language PivotTable captions are written in ([`Session::set_report_language`]).
+    report_language: deskwerk_sheets_core::ReportLanguage,
 }
 
 impl Session {
@@ -553,11 +555,24 @@ impl Session {
         self.locale = loc;
         self.sync_locale();
     }
-    /// Puts the session's locale on every open workbook, also those a command replaced (undo,
-    /// revert) with a copy taken under another locale.
+    /// The language the engine writes PivotTable captions in (English by default).
+    pub fn report_language(&self) -> deskwerk_sheets_core::ReportLanguage {
+        self.report_language
+    }
+    /// Writes PivotTable captions of every open workbook, and those opened later, in `language`
+    /// from their next refresh on ("Zeilenbeschriftungen", "Summe von Umsatz"), as Excel does in
+    /// its interface language. A session setting: no workbook changes until a PivotTable is
+    /// created, changed or refreshed.
+    pub fn set_report_language(&mut self, language: deskwerk_sheets_core::ReportLanguage) {
+        self.report_language = language;
+        self.sync_locale();
+    }
+    /// Puts the session's locale and report language on every open workbook, also those a
+    /// command replaced (undo, revert) with a copy taken under another locale.
     fn sync_locale(&self) {
         for d in &self.docs {
             d.wb.set_locale(self.locale);
+            d.wb.set_report_language(self.report_language);
         }
     }
     pub fn active_index(&self) -> usize {

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
-use deskwerk_sheets_core::{DateSystem, Locale};
+use deskwerk_sheets_core::{DateSystem, Locale, ReportLanguage};
 use deskwerk_sheets_formula::Expr;
 use serde::{Deserialize, Serialize};
 
@@ -291,6 +291,11 @@ pub struct Workbook {
     /// set with [`Workbook::locale`] and [`Workbook::set_locale`].
     #[serde(skip)]
     pub locale: WorkbookLocale,
+    /// The language of the text the engine writes into the workbook (PivotTable captions): a
+    /// session setting like [`Workbook::locale`]. Read and set with
+    /// [`Workbook::report_language`] and [`Workbook::set_report_language`].
+    #[serde(skip)]
+    pub report_language: WorkbookReportLanguage,
 }
 
 fn is_all(s: &ShowObjects) -> bool {
@@ -399,6 +404,48 @@ impl std::fmt::Debug for WorkbookLocale {
     }
 }
 
+/// The report language of a [`Workbook`] ([`Workbook::report_language`]): an atomic for the same
+/// reasons as [`WorkbookLocale`], never saved and never part of equality.
+#[derive(Default)]
+pub struct WorkbookReportLanguage(AtomicU8);
+
+impl WorkbookReportLanguage {
+    pub fn get(&self) -> ReportLanguage {
+        ReportLanguage::ALL.get(usize::from(self.0.load(Ordering::Relaxed))).copied().unwrap_or_default()
+    }
+    pub fn set(&self, language: ReportLanguage) {
+        let i = ReportLanguage::ALL.iter().position(|&l| l == language).and_then(|i| u8::try_from(i).ok()).unwrap_or(0);
+        self.0.store(i, Ordering::Relaxed);
+    }
+}
+
+impl From<ReportLanguage> for WorkbookReportLanguage {
+    fn from(language: ReportLanguage) -> WorkbookReportLanguage {
+        let w = WorkbookReportLanguage::default();
+        w.set(language);
+        w
+    }
+}
+
+impl Clone for WorkbookReportLanguage {
+    fn clone(&self) -> WorkbookReportLanguage {
+        WorkbookReportLanguage::from(self.get())
+    }
+}
+
+impl PartialEq for WorkbookReportLanguage {
+    /// A session setting, not content: always equal.
+    fn eq(&self, _: &WorkbookReportLanguage) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for WorkbookReportLanguage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.get(), f)
+    }
+}
+
 impl Workbook {
     /// A new workbook with one sheet, "Sheet1".
     pub fn new() -> Workbook {
@@ -428,6 +475,7 @@ impl Workbook {
             source_dir: None,
             source_path: None,
             locale: WorkbookLocale::default(),
+            report_language: WorkbookReportLanguage::default(),
         }
     }
     /// The number locale values are shown and typed in (en-US unless the session set one).
@@ -437,6 +485,14 @@ impl Workbook {
     /// Sets the number locale through a shared reference; see [`WorkbookLocale`].
     pub fn set_locale(&self, loc: Locale) {
         self.locale.set(loc);
+    }
+    /// The language PivotTable captions are written in (English unless the session set one).
+    pub fn report_language(&self) -> ReportLanguage {
+        self.report_language.get()
+    }
+    /// Sets the report language through a shared reference; see [`WorkbookReportLanguage`].
+    pub fn set_report_language(&self, language: ReportLanguage) {
+        self.report_language.set(language);
     }
     pub fn sheet(&self, i: usize) -> Option<&Sheet> {
         self.sheets.get(i).map(|s| s.as_ref())
@@ -681,6 +737,22 @@ mod tests {
         assert_eq!(copy, other);
         let json = serde_json::to_string(&*wb)?;
         assert_eq!(serde_json::from_str::<Workbook>(&json)?.locale(), Locale::En);
+        Ok(())
+    }
+
+    #[test]
+    fn report_language_is_a_session_setting() -> Result<(), Box<dyn std::error::Error>> {
+        let wb = Arc::new(Workbook::new());
+        assert_eq!(wb.report_language(), ReportLanguage::En);
+        Arc::clone(&wb).set_report_language(ReportLanguage::Ru);
+        assert_eq!(wb.report_language(), ReportLanguage::Ru);
+        let copy = (*wb).clone();
+        assert_eq!(copy.report_language(), ReportLanguage::Ru);
+        let other = copy.clone();
+        other.set_report_language(ReportLanguage::De);
+        assert_eq!(copy, other);
+        let json = serde_json::to_string(&*wb)?;
+        assert_eq!(serde_json::from_str::<Workbook>(&json)?.report_language(), ReportLanguage::En);
         Ok(())
     }
 

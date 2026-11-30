@@ -44,7 +44,7 @@ pub(super) fn insert_pivot_chart(s: &mut Session, p: &Json) -> Result<Json> {
     let title = match p.get("title") {
         Some(Json::String(t)) => Some(t.clone()),
         Some(Json::Null) => None,
-        _ => Some(if series.len() == 1 { "Total".to_string() } else { "Chart Title".to_string() }),
+        _ => Some(if series.len() == 1 { pv::captions::total(d.wb.report_language()).to_string() } else { "Chart Title".to_string() }),
     };
     let id = d.wb.next_object_id();
     let link = pv::chart_link(&sh.name, &pt.name);

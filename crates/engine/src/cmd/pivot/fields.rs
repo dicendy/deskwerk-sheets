@@ -1,3 +1,5 @@
+use deskwerk_sheets_core::ReportLanguage;
+
 use super::create::pivot_json;
 use super::params::{area_param, func_param, position_param, show_as_param};
 use super::{
@@ -102,8 +104,8 @@ fn unique_value_name(pt: &PivotTable, base: &str, except: Option<usize>) -> Stri
     (2..10_000).map(|k| format!("{base}{k}")).find(|n| !taken(n)).unwrap_or_else(|| base.to_string())
 }
 
-fn auto_name(f: PivotFunc, field: &str) -> String {
-    format!("{} of {field}", pv::func_caption(f))
+fn auto_name(f: PivotFunc, field: &str, lang: ReportLanguage) -> String {
+    pv::captions::value_name(lang, f, field)
 }
 
 /// Adds `field` to an area (moving it out of the other axis areas).
@@ -114,10 +116,12 @@ pub(super) struct AreaPlacement<'a> {
     pub func: Option<PivotFunc>,
     pub name: Option<&'a str>,
     pub position: Option<usize>,
+    /// The language of an automatic value caption ("Sum of Sales", "Summe von Umsatz").
+    pub lang: ReportLanguage,
 }
 
 pub(super) fn add_to_area(pt: &mut PivotTable, src: &pv::Source, placement: AreaPlacement<'_>) -> Result<()> {
-    let AreaPlacement { cmd, field, area, func, name, position } = placement;
+    let AreaPlacement { cmd, field, area, func, name, position, lang } = placement;
     let is_calc = src.col(field).is_none() && calc_field(pt, field).is_some();
     if is_calc && area != "values" {
         return Err(other("A calculated field can only be placed in the Values area."));
@@ -147,7 +151,7 @@ pub(super) fn add_to_area(pt: &mut PivotTable, src: &pv::Source, placement: Area
                     }
                     n.to_string()
                 }
-                _ => auto_name(f, &field),
+                _ => auto_name(f, &field, lang),
             };
             let nm = unique_value_name(pt, &base, None);
             let v = PivotValue { source_col: field, func: f, name: nm, show_as: PivotShowAs::Normal, number_format: None };
@@ -303,8 +307,8 @@ pub(super) fn add_field(s: &mut Session, p: &Json) -> Result<Json> {
     };
     let name = str_param(p, "name").map(str::to_string);
     let pos = position_param(p);
-    update(s, p, |pt, src, _| {
-        add_to_area(pt, src, AreaPlacement { cmd: C, field: &field, area, func, name: name.as_deref(), position: pos })?;
+    update(s, p, |pt, src, wb| {
+        add_to_area(pt, src, AreaPlacement { cmd: C, field: &field, area, func, name: name.as_deref(), position: pos, lang: wb.report_language() })?;
         Ok(json!({"field": canonical_any(C, pt, src, &field)?, "area": area}))
     })
 }
@@ -333,7 +337,7 @@ pub(super) fn calculated_field(s: &mut Session, p: &Json) -> Result<Json> {
     if !delete && formula.is_none() {
         return Err(bad(C, "missing `formula`"));
     }
-    update(s, p, |pt, src, _| {
+    update(s, p, |pt, src, wb| {
         let existing = pt.calculated_fields.iter().position(|c| c.name.eq_ignore_ascii_case(&name));
         if delete {
             let i = existing.ok_or_else(|| bad(C, format!("no calculated field `{name}`")))?;
@@ -368,7 +372,19 @@ pub(super) fn calculated_field(s: &mut Session, p: &Json) -> Result<Json> {
             return Err(bad(C, format!("`{canon}` refers to itself through its formula")));
         }
         if existing.is_none() && to_values && !pt.values.iter().any(|v| v.source_col.eq_ignore_ascii_case(&canon)) {
-            add_to_area(pt, src, AreaPlacement { cmd: C, field: &canon, area: "values", func: Some(PivotFunc::Sum), name: None, position: None })?;
+            add_to_area(
+                pt,
+                src,
+                AreaPlacement {
+                    cmd: C,
+                    field: &canon,
+                    area: "values",
+                    func: Some(PivotFunc::Sum),
+                    name: None,
+                    position: None,
+                    lang: wb.report_language(),
+                },
+            )?;
         }
         Ok(json!({
             "name": canon,
@@ -410,7 +426,7 @@ pub(super) fn move_field(s: &mut Session, p: &Json) -> Result<Json> {
     let from = area_param(C, str_param(p, "from"))?;
     let to = area_param(C, str_param(p, "to"))?;
     let pos = position_param(p);
-    update(s, p, |pt, src, _| {
+    update(s, p, |pt, src, wb| {
         if is_values_field(src, &field) {
             return move_values_field(C, pt, from, to, pos);
         }
@@ -456,7 +472,11 @@ pub(super) fn move_field(s: &mut Session, p: &Json) -> Result<Json> {
         let kept = pt.rows.iter().chain(pt.columns.iter()).find(|f| f.source_col.eq_ignore_ascii_case(&field)).cloned();
         let hidden = pt.filters.iter().find(|f| f.source_col.eq_ignore_ascii_case(&field)).cloned();
         let src_field = remove_from_area(C, pt, &field, from)?;
-        add_to_area(pt, src, AreaPlacement { cmd: C, field: &src_field, area: to, func: None, name: None, position: pos })?;
+        add_to_area(
+            pt,
+            src,
+            AreaPlacement { cmd: C, field: &src_field, area: to, func: None, name: None, position: pos, lang: wb.report_language() },
+        )?;
         if matches!(to, "rows" | "columns") {
             let list = if to == "rows" { &mut pt.rows } else { &mut pt.columns };
             if let (Some(k), Some(slot)) = (kept, list.iter_mut().find(|f| f.source_col.eq_ignore_ascii_case(&src_field))) {
@@ -486,7 +506,7 @@ pub(super) fn value_settings(s: &mut Session, p: &Json) -> Result<Json> {
     };
     let name = str_param(p, "name").map(str::to_string);
     let fmt = p.get("numberFormat").cloned();
-    update(s, p, |pt, src, _| {
+    update(s, p, |pt, src, wb| {
         let i = match (index, &field) {
             (Some(i), _) => i,
             (None, Some(f)) => pt
@@ -513,8 +533,9 @@ pub(super) fn value_settings(s: &mut Session, p: &Json) -> Result<Json> {
                 cur.name.eq_ignore_ascii_case(base) || cur.name.strip_prefix(base).is_some_and(|r| r.chars().all(|c| c.is_ascii_digit()))
             };
             let legacy = cur.func == PivotFunc::CountNumbers && is_auto(&format!("Count Numbers of {}", cur.source_col));
-            if is_auto(&auto_name(cur.func, &cur.source_col)) || legacy {
-                v.name = unique_value_name(pt, &auto_name(f, &cur.source_col), Some(i));
+            // A caption made under another report language is automatic too.
+            if ReportLanguage::ALL.into_iter().any(|l| is_auto(&auto_name(cur.func, &cur.source_col, l))) || legacy {
+                v.name = unique_value_name(pt, &auto_name(f, &cur.source_col, wb.report_language()), Some(i));
             }
         }
         if let Some(n) = &name {
