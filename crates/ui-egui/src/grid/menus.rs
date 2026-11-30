@@ -11,11 +11,13 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
     let si = wb.active_sheet();
     let Some(sh) = wb.sheet(si) else { return };
     let _ = geo;
-    // Tables get an autofilter on demand.
+    // Tables get an autofilter on demand. Opening the menu is not an edit: the install leaves no
+    // undo step, keeps the redo history and does not make a saved workbook dirty.
     let table_range = filter_table_range(sh, col, row);
     if sh.autofilter.is_none()
         && let Some(r) = table_range
     {
+        let before = app.session.active().map(|d| (d.is_dirty(), d.undo.len(), d.redo.clone()));
         let _ = app.session.run("data.filter", json!({"range": r.a1()}));
         let _ = app.session.run("data.filter", json!({"range": r.a1()}));
         if let Some(sh2) = app.session.active().and_then(|d| d.wb.active()).map(|s| s.autofilter.is_some())
@@ -27,6 +29,15 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                 if let Some(s) = wbm.sheet_mut(si) {
                     s.autofilter = Some(deskwerk_sheets_engine::model::AutoFilter { range: r, criteria: vec![] });
                 }
+            }
+        }
+        if let Some((dirty, undo_len, redo)) = before
+            && let Some(d) = app.session.active_mut()
+        {
+            d.undo.truncate(undo_len);
+            d.redo = redo;
+            if !dirty {
+                d.saved = d.wb.clone();
             }
         }
     }
