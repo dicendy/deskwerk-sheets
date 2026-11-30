@@ -92,8 +92,10 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                     ui.set_min_size(vec2(ui.available_width(), 60.0));
                     for f in area_with_values(key) {
                         let is_values = f == VALUES_FIELD;
+                        // The command takes the English name; the button shows it translated.
+                        let shown = if is_values { lang.tr(VALUES_FIELD) } else { f.as_str() };
                         let b = ui.add(
-                            egui::Button::new(egui::RichText::new(format!("{f} ▾")).font(theme::ui_font(12.0)))
+                            egui::Button::new(egui::RichText::new(format!("{shown} ▾")).font(theme::ui_font(12.0)))
                                 .fill(t.ribbon)
                                 .min_size(vec2(ui.available_width(), 20.0)),
                         );
@@ -172,8 +174,13 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
             craft_ui::ComboBox::from_id_salt("pv_layout")
                 .selected_text(lang.tr("Report Layout"))
                 .show_ui(ui, |ui| {
-                    for (l, v) in [("Compact", "compact"), ("Outline", "outline"), ("Tabular", "tabular")] {
-                        if ui.button(lang.tr(l)).clicked() {
+                    for (l, v) in [("Compact", "compact"), ("Report Layout|Outline", "outline"), ("Tabular", "tabular")] {
+                        // A catalog without the layout's own "Outline" shows its border "Outline".
+                        let shown = match lang.tr(l) {
+                            "Outline" => lang.tr("Outline"),
+                            t => t,
+                        };
+                        if ui.button(shown).clicked() {
                             app.run_or_alert("pivot.layout", json!({"pivot": name, "layout": v}));
                         }
                     }

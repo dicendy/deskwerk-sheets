@@ -153,6 +153,27 @@ fn conditional_number_format_reaches_the_cell_text() {
 }
 
 #[test]
+fn french_digit_groups_show_a_full_space() {
+    // U+202F, the French group separator, is drawn half a space wide: "1 040" read as "1040".
+    let mut session = deskwerk_sheets_engine::Session::new();
+    session.new_workbook();
+    session.set_locale(deskwerk_sheets_engine::core::Locale::Fr);
+    session.execute("range.setValues", json!({"range": "A1", "values": [[1040], [0.125]]})).unwrap();
+    session.execute("home.numberFormat", json!({"range": "A1", "code": "#,##0"})).unwrap();
+    session.execute("home.numberFormat", json!({"range": "A2", "code": "0.0%"})).unwrap();
+    let wb = session.active().unwrap().wb.clone();
+    let sh = wb.sheet(0).unwrap();
+    let mut cf = CfCache::new();
+    let text = |row: u32, cf: &mut CfCache| {
+        let c = CellRef::new(row, 0);
+        let (lk, _) = look(&wb, 0, sh, c, cf);
+        display_text(&wb, sh, c, &sh.value(c), &lk.style, 200.0, 7.0).0
+    };
+    assert_eq!(text(0, &mut cf), "1\u{A0}040");
+    assert!(!text(1, &mut cf).contains('\u{202F}'));
+}
+
+#[test]
 fn filter_menu_uses_the_table_whose_header_was_clicked() {
     use deskwerk_sheets_engine::model::Table;
     let table = |id: u32, r0: u32, r1: u32| Table {

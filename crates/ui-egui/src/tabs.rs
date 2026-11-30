@@ -520,28 +520,33 @@ pub(crate) fn selection_statistics(app: &SheetApp) -> Vec<String> {
     let fmt = |v: f64| {
         let code = d.wb.styles.get(sh.style_id(d.selection.active)).num_fmt.as_str().to_string();
         let code = if code == "General" { "#,##0.##########".to_string() } else { code };
-        deskwerk_sheets_engine::display::format(&deskwerk_sheets_engine::core::Value::Number(v), &code, &d.wb).text.trim_end_matches('.').to_string()
+        // French groups digits with U+202F, which egui draws half a space wide (see the grid).
+        deskwerk_sheets_engine::display::format(&deskwerk_sheets_engine::core::Value::Number(v), &code, &d.wb)
+            .text
+            .trim_end_matches('.')
+            .replace('\u{202F}', "\u{A0}")
     };
+    let lang = app.ui.language;
     let mut parts = Vec::new();
     if on.average
         && let Some(a) = st.average
     {
-        parts.push(format!("Average: {}", fmt(a)));
+        parts.push(format!("{}: {}", lang.tr("Average"), fmt(a)));
     }
     if on.count && st.count > 0 {
-        parts.push(format!("Count: {}", st.count));
+        parts.push(format!("{}: {}", lang.tr("Count"), st.count));
     }
     if on.numerical_count && st.count > 0 {
-        parts.push(format!("Numerical Count: {}", st.numeric));
+        parts.push(format!("{}: {}", lang.tr("Numerical Count"), st.numeric));
     }
     if on.minimum && st.numeric > 0 {
-        parts.push(format!("Minimum: {}", fmt(st.min)));
+        parts.push(format!("{}: {}", lang.tr("Minimum"), fmt(st.min)));
     }
     if on.maximum && st.numeric > 0 {
-        parts.push(format!("Maximum: {}", fmt(st.max)));
+        parts.push(format!("{}: {}", lang.tr("Maximum"), fmt(st.max)));
     }
     if on.sum && st.numeric > 0 {
-        parts.push(format!("Sum: {}", fmt(st.sum)));
+        parts.push(format!("{}: {}", lang.tr("Sum"), fmt(st.sum)));
     }
     parts
 }

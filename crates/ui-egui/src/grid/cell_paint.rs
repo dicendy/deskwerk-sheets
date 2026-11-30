@@ -121,12 +121,19 @@ pub(super) fn display_text(
     {
         let max_chars = ((width_px - 4.0) / char_w).floor().max(1.0) as usize;
         return match deskwerk_sheets_engine::numfmt::format_general_fit_in(*n, max_chars.min(11), wb.locale()) {
-            Some(t) => (t, None, true, None),
+            Some(t) => (visible_spaces(t), None, true, None),
             None => ("#".repeat(max_chars.max(1)), None, true, None),
         };
     }
     let f = deskwerk_sheets_engine::display::format(v, code, wb);
-    (f.text, f.color.map(numfmt_color), f.numeric, f.fill)
+    (visible_spaces(f.text), f.color.map(numfmt_color), f.numeric, f.fill)
+}
+
+/// French groups digits with a narrow no-break space (U+202F, "1 040"), which egui draws half a
+/// space wide, so that "1 040" read as "1040" in a cell. Excel draws French grouping a full
+/// space wide; a no-break space (U+00A0) does that and still keeps the number on one line.
+fn visible_spaces(text: String) -> String {
+    if text.contains('\u{202F}') { text.replace('\u{202F}', "\u{A0}") } else { text }
 }
 
 /// How Excel's line of a cell font differs from the one egui lays out, in em. egui puts the

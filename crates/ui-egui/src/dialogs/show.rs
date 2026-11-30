@@ -360,28 +360,29 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     }
                 }
                 "start" => {
-                    ui.heading("Start a new workbook");
+                    let lang = app.ui.language;
+                    ui.heading(lang.tr("Start a new workbook"));
                     ui.horizontal_wrapped(|ui| {
-                        if ui.add(crate::widgets::push_button("Blank workbook", crate::widgets::ButtonKind::Neutral)).clicked() {
+                        if ui.add(crate::widgets::push_button(lang.tr("Blank workbook"), crate::widgets::ButtonKind::Neutral)).clicked() {
                             app.run_or_alert("file.new", json!({}));
                             open = false;
                         }
                         for (n, t) in deskwerk_sheets_engine::sample::SAMPLES {
-                            if ui.add(crate::widgets::push_button(*t, crate::widgets::ButtonKind::Neutral)).clicked() {
+                            if ui.add(crate::widgets::push_button(lang.tr(t), crate::widgets::ButtonKind::Neutral)).clicked() {
                                 app.run_or_alert("file.new", json!({"sample": n}));
                                 open = false;
                             }
                         }
                     });
                     ui.separator();
-                    ui.label(egui::RichText::new("Recent").strong());
+                    ui.label(egui::RichText::new(lang.tr("Recent")).strong());
                     for path in app.ui.recent.clone() {
                         if ui.link(&path).clicked() {
                             app.open_path(&path);
                             open = false;
                         }
                     }
-                    if ui.add(crate::widgets::push_button("Open…", crate::widgets::ButtonKind::Neutral)).clicked() {
+                    if ui.add(crate::widgets::push_button(lang.tr("Open…"), crate::widgets::ButtonKind::Neutral)).clicked() {
                         app.open_dialog("open", json!({}));
                         open = false;
                     }

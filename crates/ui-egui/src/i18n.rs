@@ -208,6 +208,19 @@ impl Language {
         }
     }
 
+    /// The language the engine writes PivotTable captions in ("Zeilenbeschriftungen", "Summe von
+    /// Umsatz"), as Excel writes them in its interface language; English for the languages the
+    /// engine has no captions in.
+    pub fn report_language(self) -> deskwerk_sheets_engine::core::ReportLanguage {
+        use deskwerk_sheets_engine::core::ReportLanguage;
+        match self {
+            Self::De => ReportLanguage::De,
+            Self::Fr => ReportLanguage::Fr,
+            Self::Ru => ReportLanguage::Ru,
+            _ => ReportLanguage::En,
+        }
+    }
+
     /// Translates an interface label; untranslated labels fall back to English.
     ///
     /// A label that needs two translations (Home's text "Orientation" vs Page Layout's print
@@ -509,6 +522,17 @@ mod tests {
         assert_eq!(Language::Fr.number_locale(), Locale::Fr);
         for l in Language::ALL.into_iter().filter(|l| !matches!(l, Language::De | Language::Fr)) {
             assert_eq!(l.number_locale(), Locale::En, "{l:?}");
+        }
+    }
+
+    #[test]
+    fn report_captions_follow_german_french_and_russian() {
+        use deskwerk_sheets_engine::core::ReportLanguage;
+        assert_eq!(Language::De.report_language(), ReportLanguage::De);
+        assert_eq!(Language::Fr.report_language(), ReportLanguage::Fr);
+        assert_eq!(Language::Ru.report_language(), ReportLanguage::Ru);
+        for l in Language::ALL.into_iter().filter(|l| !matches!(l, Language::De | Language::Fr | Language::Ru)) {
+            assert_eq!(l.report_language(), ReportLanguage::En, "{l:?}");
         }
     }
 

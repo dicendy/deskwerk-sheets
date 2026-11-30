@@ -318,12 +318,17 @@ impl SheetApp {
     }
 
     /// Shows the workbooks in the number locale of the preferences ([`crate::UiState::number_locale`]),
-    /// recalculating what depends on it when it changed.
+    /// recalculating what depends on it when it changed, and has the engine write PivotTable
+    /// captions in the interface language.
     pub(super) fn sync_number_locale(&mut self) {
         let loc = self.ui.number_locale();
         if self.session.locale() != loc {
             // Only an unknown tag fails, and this one comes from a `Locale`.
             let _ = self.session.run("app.locale.set", json!({"locale": loc.tag()}));
+        }
+        let report = self.ui.language.report_language();
+        if self.session.report_language() != report {
+            self.session.set_report_language(report);
         }
     }
 
