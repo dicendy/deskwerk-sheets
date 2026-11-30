@@ -160,7 +160,7 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
             let title = app.session.active().map(|d| d.display_title()).unwrap_or_default();
             let dirty = app.session.active().is_some_and(|d| d.is_dirty());
             let max_w = title_max_width(rect.center().x, left_end, right.inner);
-            paint_title(ui, rect.center(), &title, dirty, max_w, t.text);
+            paint_title(ui, rect.center(), &title, dirty, max_w, t.text, t.text_dim);
         });
     });
 }
@@ -191,12 +191,24 @@ fn title_max_width(center_x: f32, left_end: f32, right_start: f32) -> f32 {
     (2.0 * half).max(0.0)
 }
 
-/// Paint the workbook title centred on `center`, truncated with "…" to `max_w`. The unsaved
-/// marker stays visible however short the title gets.
-fn paint_title(ui: &Ui, center: egui::Pos2, title: &str, dirty: bool, max_w: f32, color: Color32) {
-    let (galley, dot) = title_galleys(ui.painter(), title, dirty, max_w, color);
+/// The product name shown after the workbook title, as desktop office apps do ("Book1 — Deskwerk Sheets").
+const APP_TITLE_SUFFIX: &str = " — Deskwerk Sheets";
+
+/// Paint the workbook title centred on `center`, truncated with "…" to `max_w`, followed by the
+/// product name in `dim` when the whole title and the name fit. The unsaved marker stays visible
+/// however short the title gets.
+fn paint_title(ui: &Ui, center: egui::Pos2, title: &str, dirty: bool, max_w: f32, color: Color32, dim: Color32) {
+    let suffix = ui.painter().layout_no_wrap(APP_TITLE_SUFFIX.to_string(), theme::ui_font(13.0), dim);
+    let (galley, dot) = title_galleys(ui.painter(), title, dirty, max_w - suffix.size().x, color);
+    let (galley, dot, suffix) = if shown_whole(&galley, title) {
+        (galley, dot, Some(suffix))
+    } else {
+        let (galley, dot) = title_galleys(ui.painter(), title, dirty, max_w, color);
+        (galley, dot, None)
+    };
     let dot_w = dot.as_ref().map_or(0.0, |g| g.size().x);
-    let w = galley.size().x + dot_w;
+    let suffix_w = suffix.as_ref().map_or(0.0, |g| g.size().x);
+    let w = galley.size().x + dot_w + suffix_w;
     let left = center.x - w / 2.0;
     let top = center.y - galley.size().y / 2.0;
     let galley_w = galley.size().x;
@@ -204,6 +216,16 @@ fn paint_title(ui: &Ui, center: egui::Pos2, title: &str, dirty: bool, max_w: f32
     if let Some(dot) = dot {
         ui.painter().galley(pos2(left + galley_w, top), dot, color);
     }
+    if let Some(suffix) = suffix {
+        let suffix_top = center.y - suffix.size().y / 2.0;
+        ui.painter().galley(pos2(left + galley_w + dot_w, suffix_top), suffix, dim);
+    }
+}
+
+/// Whether `galley` shows all of `title`, not cut short with "…".
+fn shown_whole(galley: &egui::Galley, title: &str) -> bool {
+    let shown: usize = galley.rows.iter().map(|r| r.glyphs.len()).sum();
+    shown >= title.chars().count() && !galley.rows.iter().flat_map(|r| r.glyphs.iter()).any(|g| g.chr == '…')
 }
 
 #[cfg(test)]
@@ -270,5 +292,25 @@ mod title_bar_tests {
     fn no_room_draws_nothing_but_does_not_crash() {
         let (_, w, _) = layout_title("Book1.xlsx", true, 0.0);
         assert!(w <= 20.0, "a zero-width slot leaves at most the ellipsis: {w}");
+    }
+
+    /// Whether a title laid out in `max_w` is reported whole (so the product name may follow it).
+    fn whole_in(title: &str, max_w: f32) -> bool {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::font_definitions());
+        let mut whole = false;
+        let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let (galley, _) = title_galleys(ui.painter(), title, false, max_w, Color32::WHITE);
+            whole = shown_whole(&galley, title);
+        });
+        frame.textures_delta.clear();
+        whole
+    }
+
+    #[test]
+    fn product_name_follows_only_a_whole_title() {
+        assert!(whole_in("Book1", 300.0));
+        assert!(!whole_in(&"a very long workbook name ".repeat(20), 200.0));
+        assert!(APP_TITLE_SUFFIX.ends_with("Deskwerk Sheets"));
     }
 }
