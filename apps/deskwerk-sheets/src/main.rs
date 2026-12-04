@@ -309,7 +309,7 @@ fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Windows: the update helper is a copy of this program (`--deskwerk-update-apply`), and a
     // newly installed version confirms its start to the helper that launched it.
-    if let Some(code) = deskwerk_update::early_init() {
+    if let Some(code) = deskwerk_update::early_init(env!("CARGO_PKG_VERSION")) {
         std::process::exit(code);
     }
     if args.iter().any(|a| a == "--version" || a == "-V") {
