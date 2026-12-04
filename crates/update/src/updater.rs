@@ -1,606 +1,731 @@
-//! The update flow of an egui app in one place: a check at start or on request, the startup prompt,
-//! and the self-update worker. An app creates one [`Updater`], calls [`Updater::tick`] and
-//! [`Updater::show`] each frame, and acts on the [`Action`] it returns, so every app gets the same
-//! handling of failures, dropped workers, repaints and quitting.
-//!
-//! An app the launcher keeps on another version (see [`crate::pins`]) offers nothing itself: the
-//! check reads the shared choice first, and a requested check reports [`Status::UpToDate`] while
-//! [`Updater::managed`] says why.
+//! The update client without any UI: the startup timer, one check at a time, the download, the
+//! prepared transaction and the hand-over to the helper. Work runs on background threads; the
+//! UI reads [`Updater::status`] every frame and calls the actions.
 
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use crate::dialog::{StartupPrompt, StartupPromptResponse};
-use crate::pins::{Choice, Pins};
-use crate::release::Release;
-use crate::{App, Http, Paths, Platform, Stop, check_for_update, self_update};
+use crate::catalog::{self, Package, Rejected, Selection, Verified};
+use crate::config::Config;
+use crate::net::{self, NetError};
+use crate::state::{self, LastResult, Scope, Stage, Transaction, TrustState};
+use crate::version::Version;
 
-/// Asks for the newest release (blocking; it runs on its own thread). Tests stand in for the network
-/// with one; without it the check asks GitHub.
-pub type CheckSource = Arc<dyn Fn() -> Result<Option<Release>, String> + Send + Sync>;
+/// Why this build never checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Disabled {
+    /// Built without an update configuration.
+    NotConfigured,
+    /// The embedded configuration does not parse (a build error, logged).
+    BadConfig(String),
+    /// Not Windows, or not an architecture with an MSI.
+    Unsupported,
+    /// This copy was not installed by the product's MSI (a portable or development copy).
+    NotInstalled,
+}
 
-/// What a requested check came to, for a window that answers Help ▸ Check for Updates.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// The catalog could not be fetched; retrying may help.
+    Network(String),
+    /// The catalog came but was refused; nothing is offered.
+    Rejected(String),
+    /// The MSI download failed or did not match the catalog.
+    Download(String),
+    /// The downloaded MSI failed the signature or table checks.
+    Package(String),
+    /// The helper could not be started.
+    Handoff(String),
+}
+
+/// An update the catalog offers this installation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Offer {
+    pub from: Version,
+    pub package: Package,
+    pub release_id: i64,
+    /// The checked catalog, kept for the transaction.
+    pub envelope: Arc<Vec<u8>>,
+    pub payload_sha256: [u8; 32],
+}
+
+impl Offer {
+    pub fn mandatory(&self) -> bool {
+        self.package.mandatory
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
-    /// Nothing to report.
+    Disabled(Disabled),
     Idle,
-    /// A requested check is running.
     Checking,
-    /// A requested check found nothing newer.
-    UpToDate,
-    /// A requested check failed.
-    Failed(String),
+    /// The catalog offers nothing newer (shown after a manual check only).
+    UpToDate(Version),
+    Available(Offer),
+    /// Newer, but this Windows is too old for it.
+    Incompatible {
+        version: Version,
+        min_build: u32,
+        build: u32,
+    },
+    Downloading {
+        offer: Offer,
+        done: u64,
+    },
+    Verifying(Offer),
+    /// Checked and on disk. `auto`: a mandatory update prepared on an earlier run that the
+    /// fresh catalog still asks for; the UI installs it on its own once the app is idle.
+    Ready {
+        offer: Offer,
+        auto: bool,
+    },
+    /// The helper is running; the app must close.
+    Installing,
+    /// The previous installation's result, shown once after it.
+    Finished(LastResult),
+    Failed(Failure),
 }
 
-/// What the app should do after [`Updater::show`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Action {
-    None,
-    /// Open this page in the browser.
-    OpenUrl(String),
-    /// Close the app through its normal close path (which asks about unsaved work): the update is
-    /// installed and a helper restarts the app once it has exited.
-    Close,
+struct Shared {
+    status: Status,
+    /// What started the current operation: manual checks and the person's own actions show
+    /// their failures, the startup check does not.
+    manual: bool,
+    /// The person closed the dialog for this status.
+    dismissed: bool,
+    busy: bool,
 }
 
-type Checked = Result<Option<Release>, String>;
+/// What the running copy is, according to Windows Installer.
+#[derive(Debug, Clone)]
+struct Install {
+    version: Version,
+    arch: catalog::Arch,
+    scope: Scope,
+    upgrade_code: String,
+    windows_build: u32,
+}
 
 pub struct Updater {
-    app: &'static App,
-    version: String,
-    source: Option<CheckSource>,
-    status: Status,
-    /// The check running (or queued behind it) was asked for by the user.
-    requested: bool,
-    started: bool,
-    check: Option<Receiver<Checked>>,
-    install: Option<(Receiver<Result<(), String>>, Release)>,
-    prompt: Option<StartupPrompt>,
-    restart: bool,
-    /// An update is installed and waits for the app to exit; nothing starts a second one.
-    installed: bool,
-    /// The version-choice file to read in place of [`Pins::default_path`] (tests).
-    pins_path: Option<PathBuf>,
-    /// The launcher's choice for this app when it is not stable, as of the last check or offer.
-    managed: Option<Choice>,
+    cfg: Option<Arc<Config>>,
+    dir: Option<PathBuf>,
+    app_version: Version,
+    install: Option<Install>,
+    shared: Arc<Mutex<Shared>>,
+    progress: Arc<AtomicU64>,
+    cancel: Arc<AtomicBool>,
+    startup_at: Option<Instant>,
+    repaint: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
+    #[cfg(feature = "egui")]
+    pub(crate) ui: crate::ui::UiState,
 }
 
 impl Updater {
-    pub fn new(app: &'static App, version: impl Into<String>) -> Self {
-        let version = version.into();
-        let version = self_update::current_version(app, &version).map_or(version, |v| v.to_string());
-        Self {
-            app,
-            version,
-            source: None,
-            status: Status::Idle,
-            requested: false,
-            started: false,
-            check: None,
-            install: None,
-            prompt: None,
-            restart: false,
-            installed: false,
-            pins_path: None,
-            managed: None,
-        }
-    }
-
-    /// Replaces the network with `source` (tests).
-    pub fn with_source(mut self, source: CheckSource) -> Self {
-        self.source = Some(source);
-        self
-    }
-
-    /// Reads the version choices from `path` instead of the launcher's file (tests).
-    pub fn with_pins_path(mut self, path: impl Into<PathBuf>) -> Self {
-        self.pins_path = Some(path.into());
-        self
-    }
-
-    /// The launcher's choice for this app when it keeps it off stable releases (a pinned version,
-    /// nightlies, or a choice this version cannot read), as of the last check. A window answering
-    /// Help ▸ Check for Updates can say so instead of "newest version".
-    pub fn managed(&self) -> Option<&Choice> {
-        self.managed.as_ref()
-    }
-
-    /// Reads the launcher's choice for this app; remembers it when it is not stable.
-    fn read_choice(&mut self) -> bool {
-        let pins = match &self.pins_path {
-            Some(path) => Pins::load(path),
-            None => Pins::load_default(),
+    /// The updater of this build. `app_version` is the app's Cargo version.
+    pub fn new(app_version: &str) -> Updater {
+        let app_version = Version::from_cargo(app_version).unwrap_or(Version(0, 0, 0));
+        let (cfg, status) = match Config::embedded() {
+            None => (None, Status::Disabled(Disabled::NotConfigured)),
+            Some(Err(e)) => {
+                log::error!("update configuration: {e}");
+                (None, Status::Disabled(Disabled::BadConfig(e)))
+            }
+            Some(Ok(c)) => (Some(Arc::new(c)), Status::Idle),
         };
-        self.managed = Some(pins.choice(self.app.id)).filter(|c| *c != Choice::Stable);
-        if let Some(choice) = &self.managed {
-            log::info!("{} follows the launcher's choice ({choice:?}); no update offered here", self.app.name);
-            // A prompt opened before the pin would still install the stable release. One that is
-            // installing or finished stays: `tick` reports through it.
-            if self.install.is_none() && !self.installed {
-                self.prompt = None;
+        Updater::with_config(cfg, app_version, status)
+    }
+
+    /// An updater for a given configuration (tests, tools).
+    pub fn from_config(cfg: Config, app_version: &str) -> Updater {
+        Updater::with_config(Some(Arc::new(cfg)), Version::from_cargo(app_version).unwrap_or(Version(0, 0, 0)), Status::Idle)
+    }
+
+    fn with_config(cfg: Option<Arc<Config>>, app_version: Version, mut status: Status) -> Updater {
+        let mut install = None;
+        let mut dir = None;
+        if let Some(c) = &cfg {
+            match detect_install(c) {
+                Ok(i) => install = Some(i),
+                Err(d) => status = Status::Disabled(d),
+            }
+            dir = state::state_dir(&c.product_id);
+        }
+        let mut manual = false;
+        if install.is_some()
+            && let Some(d) = &dir
+        {
+            if let Some(r) = LastResult::take(d) {
+                log::info!("update: last installation {:?}: {}", r.outcome, r.message);
+                status = Status::Finished(r);
+                manual = true;
+            }
+            // A hand-over that never reached the helper (the app was killed, the helper did
+            // not start): back to prepared.
+            if let Some(mut tx) = Transaction::load(d)
+                && tx.stage != Stage::Prepared
+                && !crate::install::install_in_progress(d)
+            {
+                tx.stage = Stage::Prepared;
+                let _ = tx.save(d);
             }
         }
-        self.managed.is_some()
-    }
-
-    /// The check at start, once. Later calls do nothing.
-    pub fn check_at_start(&mut self, ctx: &egui::Context) {
-        if !std::mem::replace(&mut self.started, true) {
-            self.begin(ctx, false);
+        Updater {
+            cfg,
+            dir,
+            app_version,
+            install,
+            shared: Arc::new(Mutex::new(Shared { status, manual, dismissed: false, busy: false })),
+            progress: Arc::new(AtomicU64::new(0)),
+            cancel: Arc::new(AtomicBool::new(false)),
+            startup_at: None,
+            repaint: Arc::new(Mutex::new(None)),
+            #[cfg(feature = "egui")]
+            ui: crate::ui::UiState::default(),
         }
     }
 
-    /// Help ▸ Check for Updates: a check whose outcome [`Self::status`] reports. A check already
-    /// running becomes a requested one; nothing starts while an update installs.
-    pub fn check_now(&mut self, ctx: &egui::Context) {
-        self.started = true;
-        self.begin(ctx, true);
+    pub fn config(&self) -> Option<&Config> {
+        self.cfg.as_deref()
     }
 
-    /// Opens the startup prompt for a release the app found itself.
-    pub fn offer(&mut self, release: Release) {
-        if self.install.is_none() && !self.installed && !self.read_choice() {
-            self.prompt = Some(StartupPrompt::new(self.app, release, self.version.clone()));
-        }
+    pub fn app_version(&self) -> Version {
+        self.app_version
     }
 
-    pub fn status(&self) -> &Status {
-        &self.status
+    pub fn app_name(&self) -> &str {
+        self.cfg.as_deref().map_or("", |c| c.app_name.as_str())
     }
 
-    /// Dismisses the outcome of a requested check. One still running carries on, and reports
-    /// like the check at start (a prompt if there is a release, otherwise nothing).
-    pub fn dismiss_status(&mut self) {
-        self.requested = false;
-        self.status = Status::Idle;
+    /// Wakes the UI when background work changes the status.
+    pub fn set_repaint(&self, f: Arc<dyn Fn() + Send + Sync>) {
+        *lock(&self.repaint) = Some(f);
     }
 
-    /// Whether the startup prompt is showing.
-    pub fn prompt_open(&self) -> bool {
-        self.prompt.is_some()
-    }
-
-    fn begin(&mut self, ctx: &egui::Context, requested: bool) {
-        if self.install.is_some() || self.installed {
+    /// The check after start: once per launch, 3–12 s (uniformly random) from now.
+    pub fn schedule_startup_check(&mut self) {
+        if self.install.is_none() || self.startup_at.is_some() {
             return;
         }
-        if requested {
-            self.requested = true;
-            self.status = Status::Checking;
+        let mut r = [0u8; 2];
+        let _ = getrandom::fill(&mut r);
+        let ms = 3_000 + u64::from(u16::from_le_bytes(r)) % 9_001;
+        self.startup_at = Some(Instant::now() + Duration::from_millis(ms));
+    }
+
+    /// Time until the startup check, for the UI's repaint timer.
+    pub fn next_wakeup(&self) -> Option<Duration> {
+        self.startup_at.map(|t| t.saturating_duration_since(Instant::now()))
+    }
+
+    /// Call every frame: runs the startup check when its time comes.
+    pub fn tick(&mut self) {
+        if let Some(at) = self.startup_at
+            && Instant::now() >= at
+        {
+            self.startup_at = Some(Instant::now() + Duration::from_secs(365 * 24 * 3600));
+            self.start_check(false);
         }
-        if self.check.is_some() {
+    }
+
+    /// Help › Check for Updates: now, and its outcome is shown whatever it is.
+    pub fn check_now(&mut self) {
+        // Started by hand, the startup timer has no more work.
+        if self.startup_at.is_some() {
+            self.startup_at = Some(Instant::now() + Duration::from_secs(365 * 24 * 3600));
+        }
+        if self.cfg.is_none() || self.install.is_none() {
+            let mut s = lock(&self.shared);
+            s.manual = true;
+            s.dismissed = false;
             return;
         }
-        // The file is a few bytes, read once per check; the launcher may have changed it since.
-        if self.read_choice() {
-            self.finish_check(Ok(None));
-            return;
+        self.start_check(true);
+    }
+
+    pub fn status(&self) -> Status {
+        lock(&self.shared).status.clone()
+    }
+
+    /// Bytes downloaded so far (live, also between status updates).
+    pub fn downloaded(&self) -> u64 {
+        self.progress.load(Ordering::Relaxed)
+    }
+
+    /// Whether the dialog should be on screen.
+    pub fn wants_dialog(&self) -> bool {
+        let s = lock(&self.shared);
+        if s.dismissed {
+            return false;
         }
-        let (tx, rx) = channel();
-        let (source, app, version, ctx) = (self.source.clone(), self.app, self.version.clone(), ctx.clone());
-        let spawned = std::thread::Builder::new().name("update-check".into()).spawn(move || {
-            let ask = || match source {
-                Some(ask) => ask(),
-                None => Http::new(&format!("{}/Update", app.name)).and_then(|http| check_for_update(app, &http, &version)),
-            };
-            let answer =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(ask)).unwrap_or_else(|_| Err("the update check failed unexpectedly".into()));
-            let _ = tx.send(answer);
-            ctx.request_repaint();
-        });
-        match spawned {
-            Ok(_) => self.check = Some(rx),
-            Err(e) => self.finish_check(Err(format!("couldn't start the update check ({e})"))),
+        match &s.status {
+            Status::Idle => false,
+            Status::Disabled(_) | Status::Checking | Status::UpToDate(_) | Status::Failed(_) => s.manual,
+            Status::Downloading { offer, .. } | Status::Verifying(offer) => s.manual || offer.mandatory(),
+            Status::Available(_) | Status::Incompatible { .. } | Status::Ready { .. } | Status::Installing | Status::Finished(_) => true,
         }
     }
 
-    fn finish_check(&mut self, answer: Checked) {
-        let requested = std::mem::take(&mut self.requested);
-        // The launcher may have pinned or unpinned the app while the check ran: whatever the
-        // answer, an app it manages offers nothing and reports nothing to do.
-        if self.read_choice() {
-            if let Err(e) = &answer {
-                log::info!("{} update check failed ({e}), but the launcher manages its version", self.app.name);
-            }
-            self.status = if requested { Status::UpToDate } else { Status::Idle };
-            return;
-        }
-        match answer {
-            Ok(Some(release)) => {
-                self.status = Status::Idle;
-                if self.prompt.is_none() && self.install.is_none() && !self.installed {
-                    self.prompt = Some(StartupPrompt::new(self.app, release, self.version.clone()));
-                }
-            }
-            Ok(None) => self.status = if requested { Status::UpToDate } else { Status::Idle },
-            Err(e) => {
-                log::warn!("{} update check failed: {e}", self.app.name);
-                self.status = if requested { Status::Failed(e) } else { Status::Idle };
-            }
+    /// Closes the dialog (Later, Close). A running download continues; a new check reopens it.
+    pub fn dismiss(&mut self) {
+        let mut s = lock(&self.shared);
+        s.dismissed = true;
+        if matches!(s.status, Status::Finished(_) | Status::UpToDate(_) | Status::Failed(_)) && !s.busy {
+            s.status = Status::Idle;
         }
     }
 
-    /// Picks up a finished check or installation. Call once per frame, before [`Self::show`]. It
-    /// keeps the UI awake while either is running.
-    pub fn tick(&mut self, ctx: &egui::Context) {
-        if let Some(rx) = &self.check {
-            match rx.try_recv() {
-                Ok(answer) => {
-                    self.check = None;
-                    self.finish_check(answer);
-                }
-                Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(100)),
-                Err(TryRecvError::Disconnected) => {
-                    self.check = None;
-                    self.finish_check(Err("the update check stopped unexpectedly".into()));
-                }
-            }
-        }
-        if let Some((rx, _)) = &self.install {
-            let outcome = match rx.try_recv() {
-                Ok(outcome) => Some(outcome),
-                Err(TryRecvError::Empty) => {
-                    ctx.request_repaint_after(Duration::from_millis(100));
-                    None
-                }
-                Err(TryRecvError::Disconnected) => Some(Err("the update stopped unexpectedly".into())),
-            };
-            if let Some(outcome) = outcome {
-                let release = self.install.take().map(|(_, release)| release);
-                match outcome {
-                    Ok(()) => {
-                        self.installed = true;
-                        self.restart = true;
-                        if let Some(prompt) = &mut self.prompt {
-                            prompt.is_installing = false;
-                            prompt.status_message =
-                                Some(format!("The update is installed. Close {} to finish; it restarts by itself.", self.app.name));
-                        }
-                    }
-                    Err(e) => {
-                        log::warn!("{} self-update failed: {e}", self.app.name);
-                        // The prompt may have been dismissed meanwhile: bring it back with the reason.
-                        if self.prompt.is_none()
-                            && let Some(release) = release
-                        {
-                            self.prompt = Some(StartupPrompt::new(self.app, release, self.version.clone()));
-                        }
-                        if let Some(prompt) = &mut self.prompt {
-                            prompt.is_installing = false;
-                            prompt.status_message = Some(e);
-                        }
-                    }
-                }
-            }
+    /// "Later" on a resumed mandatory update: no installing on its own in this run.
+    pub fn dismiss_auto(&mut self) {
+        let mut s = lock(&self.shared);
+        if let Status::Ready { auto, .. } = &mut s.status {
+            *auto = false;
         }
     }
 
-    /// Draws the startup prompt and starts what it asks for.
-    pub fn show(&mut self, ctx: &egui::Context) -> Action {
-        self.show_if(ctx, true)
+    pub fn is_busy(&self) -> bool {
+        lock(&self.shared).busy
     }
 
-    /// Like [`Self::show`], but an installation only starts when `can_start` is true. An app passes
-    /// `false` while it holds unsaved work: the restart helper is scheduled before the app closes,
-    /// and a close that the user then cancels would leave it waiting for an exit that never comes.
-    pub fn show_if(&mut self, ctx: &egui::Context, can_start: bool) -> Action {
-        // The close waits for the app to hold no unsaved work: the user may have edited while the
-        // update installed, and a close they cancel is asked again once the work is saved.
-        if self.restart && can_start {
-            self.restart = false;
-            return Action::Close;
-        }
-        let Some(prompt) = &mut self.prompt else { return Action::None };
-        match prompt.show(ctx) {
-            StartupPromptResponse::Pending => Action::None,
-            StartupPromptResponse::UpdateAndRestart => {
-                self.request_install(ctx, can_start);
-                Action::None
-            }
-            StartupPromptResponse::Download => {
-                let url = prompt.release.html_url.clone();
-                self.prompt = None;
-                Action::OpenUrl(url)
-            }
-            StartupPromptResponse::Later => {
-                // An installation carries on and reports through `tick`.
-                self.prompt = None;
-                Action::None
-            }
+    fn set(shared: &Mutex<Shared>, repaint: &Mutex<Option<Arc<dyn Fn() + Send + Sync>>>, status: Status) {
+        lock(shared).status = status;
+        if let Some(f) = lock(repaint).clone() {
+            f();
         }
     }
 
-    fn request_install(&mut self, ctx: &egui::Context, can_start: bool) {
-        if can_start {
-            self.start_install(ctx);
-        } else if let Some(prompt) = &mut self.prompt {
-            prompt.status_message = Some("Save or close your open work first; the update restarts the app.".into());
-        }
-    }
-
-    fn start_install(&mut self, ctx: &egui::Context) {
-        // The launcher may have pinned the app while the prompt was open; that closes it.
-        if self.install.is_none() && !self.installed && self.read_choice() {
-            return;
-        }
-        let Some(prompt) = &mut self.prompt else { return };
-        if self.installed {
-            prompt.status_message = Some(format!("The update is installed. Close {} to finish; it restarts by itself.", self.app.name));
-            return;
-        }
-        let Some(installed) = self_update::current(self.app) else {
-            prompt.status_message = Some("Cannot auto-update this installation type. Please download manually.".into());
-            prompt.is_installing = false;
+    fn start_check(&mut self, manual: bool) {
+        let (Some(cfg), Some(install), Some(dir)) = (self.cfg.clone(), self.install.clone(), self.dir.clone()) else {
             return;
         };
-        prompt.is_installing = true;
-        prompt.status_message = None;
-        let (tx, rx) = channel();
-        let (app, version, ctx, release) = (self.app, self.version.clone(), ctx.clone(), prompt.release.clone());
-        let worker_release = release.clone();
-        let spawned = std::thread::Builder::new().name("self-update".into()).spawn(move || {
-            let run = || install(app, &installed, worker_release, &version);
-            let outcome =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| Err("the update failed unexpectedly".into()));
-            let _ = tx.send(outcome);
-            ctx.request_repaint();
-        });
-        match spawned {
-            Ok(_) => self.install = Some((rx, release)),
+        {
+            let mut s = lock(&self.shared);
+            if s.busy || matches!(s.status, Status::Installing) {
+                if manual {
+                    s.manual = true;
+                    s.dismissed = false;
+                }
+                return;
+            }
+            // A ready update stays ready: a new check would only find it again.
+            if let Status::Ready { .. } = s.status {
+                if manual {
+                    s.dismissed = false;
+                }
+                return;
+            }
+            s.busy = true;
+            s.manual = manual;
+            s.dismissed = false;
+            s.status = Status::Checking;
+        }
+        let shared = self.shared.clone();
+        let repaint = self.repaint.clone();
+        let progress = self.progress.clone();
+        let cancel = self.cancel.clone();
+        let app_version = self.app_version;
+        std::thread::Builder::new()
+            .name("update-check".into())
+            .spawn(move || {
+                let status = check(&cfg, &install, &dir, app_version, !manual);
+                let auto_download = match &status {
+                    Status::Available(offer) if offer.mandatory() => Some(offer.clone()),
+                    _ => None,
+                };
+                if let Status::Failed(f) = &status {
+                    log::warn!("update check: {f:?}");
+                }
+                lock(&shared).busy = auto_download.is_some();
+                Updater::set(&shared, &repaint, status);
+                if let Some(offer) = auto_download {
+                    download(&cfg, &dir, offer, &install, &shared, &repaint, &progress, &cancel);
+                }
+            })
+            .map(drop)
+            .unwrap_or_else(|e| {
+                log::warn!("update check thread: {e}");
+                lock(&self.shared).busy = false;
+            });
+    }
+
+    /// Download and check the offered MSI (after the person agreed, or on its own for a
+    /// mandatory update).
+    pub fn start_download(&mut self) {
+        let (Some(cfg), Some(install), Some(dir)) = (self.cfg.clone(), self.install.clone(), self.dir.clone()) else {
+            return;
+        };
+        let offer = {
+            let mut s = lock(&self.shared);
+            let Status::Available(offer) = &s.status else { return };
+            if s.busy {
+                return;
+            }
+            let offer = offer.clone();
+            s.busy = true;
+            s.manual = true;
+            s.dismissed = false;
+            offer
+        };
+        let shared = self.shared.clone();
+        let repaint = self.repaint.clone();
+        let progress = self.progress.clone();
+        let cancel = self.cancel.clone();
+        cancel.store(false, Ordering::Relaxed);
+        let _ = std::thread::Builder::new()
+            .name("update-download".into())
+            .spawn(move || download(&cfg, &dir, offer, &install, &shared, &repaint, &progress, &cancel));
+    }
+
+    /// Stops a running download (it starts over next time).
+    pub fn cancel_download(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// Hands the prepared update to the helper. `true`: the app must close now.
+    pub fn install(&mut self) -> bool {
+        let (Some(cfg), Some(dir)) = (self.cfg.clone(), self.dir.clone()) else {
+            return false;
+        };
+        if !matches!(self.status(), Status::Ready { .. }) {
+            return false;
+        }
+        match crate::install::begin_install(&cfg, &dir) {
+            Ok(()) => {
+                Updater::set(&self.shared, &self.repaint, Status::Installing);
+                true
+            }
             Err(e) => {
-                prompt.is_installing = false;
-                prompt.status_message = Some(format!("couldn't start the update ({e})"));
+                log::warn!("update: {e}");
+                let mut s = lock(&self.shared);
+                s.manual = true;
+                s.dismissed = false;
+                drop(s);
+                Updater::set(&self.shared, &self.repaint, Status::Failed(Failure::Handoff(e)));
+                false
+            }
+        }
+    }
+
+    /// Tells a waiting helper that this (new) version started. Call after the first frame.
+    pub fn confirm_ready(&self) {
+        if let Some(cfg) = &self.cfg {
+            crate::install::confirm_ready(cfg, &self.app_version.to_string());
+        }
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(windows)]
+fn detect_install(cfg: &Config) -> Result<Install, Disabled> {
+    let arch = catalog::Arch::of_this_build().ok_or(Disabled::Unsupported)?;
+    let upgrade_code = cfg.upgrade_code(arch).ok_or(Disabled::Unsupported)?.to_owned();
+    let products = crate::win::installed_products(&upgrade_code);
+    let [product] = products.as_slice() else {
+        if products.len() > 1 {
+            log::warn!("update: {} copies of the product are installed", products.len());
+        }
+        return Err(Disabled::NotInstalled);
+    };
+    let version = Version::parse(&product.version).ok_or(Disabled::NotInstalled)?;
+    // This process must be the installed copy, not one started from elsewhere.
+    let dir = crate::win::install_dir(&cfg.install_dir_key, product.scope).ok_or(Disabled::NotInstalled)?;
+    let exe = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok());
+    let installed = dir.join(&cfg.exe_name).canonicalize().ok();
+    if exe.is_none() || exe != installed {
+        return Err(Disabled::NotInstalled);
+    }
+    Ok(Install { version, arch, scope: product.scope, upgrade_code, windows_build: crate::win::windows_build() })
+}
+
+#[cfg(not(windows))]
+fn detect_install(_cfg: &Config) -> Result<Install, Disabled> {
+    Err(Disabled::Unsupported)
+}
+
+/// One catalog check, start to end. `startup`: a prepared mandatory update may resume.
+fn check(cfg: &Config, install: &Install, dir: &std::path::Path, app_version: Version, startup: bool) -> Status {
+    let body = match net::fetch_catalog(&cfg.catalog_url()) {
+        Ok(b) => b,
+        Err(e) => return Status::Failed(Failure::Network(e.to_string())),
+    };
+    let installed = catalog::Installed {
+        arch: install.arch,
+        version: install.version,
+        windows_build: install.windows_build,
+        upgrade_code: &install.upgrade_code,
+        local_min_build: cfg.min_windows_build,
+    };
+    match accept(cfg, dir, &body, &installed, chrono::Utc::now()) {
+        Err(e) => {
+            log::warn!("update catalog refused: {e}");
+            Status::Failed(Failure::Rejected(e.to_string()))
+        }
+        Ok((verified, selection)) => after_selection(dir, install, app_version, verified, selection, body, startup),
+    }
+}
+
+/// Verifies a catalog body, checks and records the release sequence, and selects the package.
+fn accept(
+    cfg: &Config,
+    dir: &std::path::Path,
+    body: &[u8],
+    installed: &catalog::Installed<'_>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(Verified, Selection), Rejected> {
+    let v = catalog::verify(cfg, body, now)?;
+    let mut trust = TrustState::load(dir);
+    catalog::check_sequence(trust.last(cfg.channel.as_str(), &cfg.base_url), v.manifest.release_id, v.payload_sha256)?;
+    let selection = catalog::select(&v.manifest, installed)?;
+    trust.accept(cfg.channel.as_str(), &cfg.base_url, v.manifest.release_id, &v.payload_sha256);
+    if let Err(e) = trust.save(dir) {
+        log::warn!("update trust state: {e}");
+    }
+    Ok((v, selection))
+}
+
+fn after_selection(
+    dir: &std::path::Path,
+    install: &Install,
+    app_version: Version,
+    v: Verified,
+    selection: Selection,
+    body: Vec<u8>,
+    startup: bool,
+) -> Status {
+    let prepared = Transaction::load(dir);
+    match selection {
+        Selection::Nothing => {
+            // The catalog no longer offers what was prepared (installed meanwhile, withdrawn).
+            if prepared.is_some() {
+                Transaction::remove(dir);
+                state::clean_staging(dir, None);
+            }
+            Status::UpToDate(install.version.max(app_version))
+        }
+        Selection::Incompatible { version, min_build } => {
+            if prepared.is_some() {
+                Transaction::remove(dir);
+                state::clean_staging(dir, None);
+            }
+            Status::Incompatible { version, min_build, build: install.windows_build }
+        }
+        Selection::Offer(package) => {
+            let offer = Offer {
+                from: install.version,
+                package,
+                release_id: v.manifest.release_id,
+                envelope: Arc::new(body),
+                payload_sha256: v.payload_sha256,
+            };
+            match prepared {
+                Some(tx) if tx.msi_sha256 == offer.package.sha256_hex() && tx.msi_path.is_file() && tx.scope == install.scope => {
+                    let same_release = tx.release_id == offer.release_id && tx.payload_sha256 == catalog::hex(&offer.payload_sha256);
+                    // The same MSI under a newer catalog: keep the file, take the new catalog.
+                    let tx = Transaction {
+                        release_id: offer.release_id,
+                        payload_sha256: catalog::hex(&offer.payload_sha256),
+                        envelope_base64: b64(&offer.envelope),
+                        mandatory: offer.mandatory(),
+                        ..tx
+                    };
+                    if let Err(e) = tx.save(dir) {
+                        return Status::Failed(Failure::Download(format!("transaction: {e}")));
+                    }
+                    let auto = startup && same_release && offer.mandatory();
+                    Status::Ready { offer, auto }
+                }
+                other => {
+                    if other.is_some() {
+                        Transaction::remove(dir);
+                    }
+                    state::clean_staging(dir, None);
+                    Status::Available(offer)
+                }
             }
         }
     }
 }
 
-fn install(app: &'static App, installed: &self_update::Install, mut release: Release, version: &str) -> Result<(), String> {
-    let http = Http::new(&format!("{}/Update", app.name)).map_err(|e| format!("could not initialize HTTP: {e}"))?;
-    if release.assets.is_empty()
-        && let Some(full) = check_for_update(app, &http, version).map_err(|e| format!("could not fetch release assets: {e}"))?
+fn b64(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn download(
+    cfg: &Config,
+    dir: &std::path::Path,
+    offer: Offer,
+    install: &Install,
+    shared: &Mutex<Shared>,
+    repaint: &Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    progress: &AtomicU64,
+    cancel: &AtomicBool,
+) {
+    progress.store(0, Ordering::Relaxed);
+    Updater::set(shared, repaint, Status::Downloading { offer: offer.clone(), done: 0 });
+    let id = state::new_tx_id();
+    let staging = state::staging_dir(dir);
+    state::clean_staging(dir, None);
+    let part = staging.join(format!("{id}.part"));
+    let msi = staging.join(format!("{id}.msi"));
+    let url = format!("{}{}", cfg.base_url, offer.package.url);
+    let last_paint = Mutex::new(Instant::now());
+    let on_progress = |done: u64| {
+        progress.store(done, Ordering::Relaxed);
+        let mut t = lock(&last_paint);
+        if t.elapsed() > Duration::from_millis(200) {
+            *t = Instant::now();
+            if let Some(f) = lock(repaint).clone() {
+                f();
+            }
+        }
+    };
+    let result = net::download(&url, &part, offer.package.bytes, &offer.package.sha256, cancel, &on_progress)
+        .map_err(|e| match e {
+            NetError::Cancelled => None,
+            e => Some(Failure::Download(e.to_string())),
+        })
+        .and_then(|()| std::fs::rename(&part, &msi).map_err(|e| Some(Failure::Download(e.to_string()))))
+        .and_then(|()| {
+            Updater::set(shared, repaint, Status::Verifying(offer.clone()));
+            verify_file(cfg, &msi, &offer.package).map_err(|e| Some(Failure::Package(e)))
+        });
+    let status = match result {
+        Ok(()) => {
+            let tx = Transaction {
+                id,
+                stage: Stage::Prepared,
+                channel: cfg.channel.as_str().to_owned(),
+                source: cfg.base_url.clone(),
+                release_id: offer.release_id,
+                payload_sha256: catalog::hex(&offer.payload_sha256),
+                envelope_base64: b64(&offer.envelope),
+                from_version: install.version.to_string(),
+                version: offer.package.version.to_string(),
+                architecture: offer.package.architecture.as_str().to_owned(),
+                msi_sha256: offer.package.sha256_hex(),
+                msi_bytes: offer.package.bytes,
+                msi_path: msi.clone(),
+                scope: install.scope,
+                mandatory: offer.mandatory(),
+                created_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            };
+            match tx.save(dir) {
+                Ok(()) => Status::Ready { offer, auto: false },
+                Err(e) => Status::Failed(Failure::Download(format!("transaction: {e}"))),
+            }
+        }
+        Err(failure) => {
+            let _ = std::fs::remove_file(&part);
+            let _ = std::fs::remove_file(&msi);
+            match failure {
+                None => Status::Available(offer),
+                Some(f) => {
+                    log::warn!("update download: {f:?}");
+                    Status::Failed(f)
+                }
+            }
+        }
+    };
     {
-        release = full;
+        let mut s = lock(shared);
+        s.busy = false;
+        s.manual = true;
     }
-    let paths = Paths::for_app(app).map_err(|e| format!("could not find paths: {e}"))?;
-    let platform = Platform::current().ok_or("unsupported platform for self update")?;
-    self_update::update(app, installed, &release, platform, &http, &paths, &Stop::default(), &mut |_| {}, &|| Ok(()), Some(version))
+    Updater::set(shared, repaint, status);
+}
+
+#[cfg(windows)]
+fn verify_file(cfg: &Config, msi: &std::path::Path, package: &Package) -> Result<(), String> {
+    crate::install::verify_package_file(cfg, msi, package)
+}
+
+#[cfg(not(windows))]
+fn verify_file(_cfg: &Config, _msi: &std::path::Path, _package: &Package) -> Result<(), String> {
+    Err("MSI updates are Windows-only".into())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::suite::PHOTOCRAFT;
+    use super::{Install, Status, accept, after_selection};
+    use crate::catalog::{Arch, Rejected, Selection};
+    use crate::config::tests::test_config;
+    use crate::state::{Scope, TrustState};
+    use crate::version::Version;
 
-    /// An updater that never reads the real version-choice file.
-    fn updater(answer: Checked) -> Updater {
-        Updater::new(&PHOTOCRAFT, "0.1.0").with_source(Arc::new(move || answer.clone())).with_pins_path(no_pins())
+    fn now() -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::parse_from_rfc3339("2026-12-04T00:00:00Z").expect("time").with_timezone(&chrono::Utc)
     }
 
-    pub(super) fn no_pins() -> PathBuf {
-        std::env::temp_dir().join("craft-update-tests-no-such-dir").join("versions.json")
+    fn vector(name: &str) -> Vec<u8> {
+        std::fs::read(format!("{}/tests/data/{name}.json", env!("CARGO_MANIFEST_DIR"))).expect("vector")
     }
 
-    /// Ticks until the running check has reported.
-    pub(super) fn settle(updater: &mut Updater, ctx: &egui::Context) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while updater.check.is_some() && std::time::Instant::now() < deadline {
-            updater.tick(ctx);
-            std::thread::sleep(Duration::from_millis(5));
+    fn install(version: &str) -> Install {
+        Install {
+            version: Version::parse(version).expect("v"),
+            arch: Arch::X64,
+            scope: Scope::User,
+            upgrade_code: "{78337589-0956-416B-B1C6-FA48562A3C8C}".into(),
+            windows_build: 26100,
         }
     }
 
-    pub(super) fn newer() -> Release {
-        Release { tag: "v9.0.0".into(), version: crate::version::parse("9.0.0"), ..Release::default() }
+    /// The protocol's acceptance table (§8) on the catalog side, with a real trust state.
+    #[test]
+    fn scenarios_from_the_handoff() {
+        let cfg = test_config();
+        let dir = std::env::temp_dir().join(format!("deskwerk-update-scenarios-{}", crate::state::new_tx_id()));
+        let run = |name: &str, version: &str| {
+            let i = install(version);
+            let installed = crate::catalog::Installed {
+                arch: i.arch,
+                version: i.version,
+                windows_build: i.windows_build,
+                upgrade_code: &i.upgrade_code,
+                local_min_build: 17763,
+            };
+            accept(&cfg, &dir, &vector(name), &installed, now())
+        };
+        // 1.9.9 installed, 1.10.0 offered.
+        let (v, sel) = run("ok", "1.9.9").expect("ok");
+        assert!(matches!(sel, Selection::Offer(_)));
+        let status = after_selection(&dir, &install("1.9.9"), Version(1, 9, 9), v, sel, vector("ok"), true);
+        assert!(matches!(status, Status::Available(_)), "{status:?}");
+        // The same release again is fine.
+        assert!(run("ok", "1.9.9").is_ok());
+        // New releaseId, same package, already installed: the number is kept, nothing offered.
+        let (_, sel) = run("newer-same-packages", "1.10.0").expect("newer");
+        assert_eq!(sel, Selection::Nothing);
+        assert_eq!(TrustState::load(&dir).last("pilot", "https://localhost:5443/").map(|l| l.0), Some(7));
+        // Older releaseId, or other bytes under an accepted number: refused.
+        assert!(matches!(run("ok", "1.9.9"), Err(Rejected::Rollback { seen: 7, got: 5 })));
+        assert!(matches!(run("older", "1.9.9"), Err(Rejected::Rollback { .. })));
+        // Another product or channel, even correctly signed: refused, and the state stays.
+        assert!(matches!(run("wrong-product", "1.9.9"), Err(Rejected::WrongProduct(_))));
+        assert!(matches!(run("wrong-channel", "1.9.9"), Err(Rejected::WrongChannel(_))));
+        assert_eq!(TrustState::load(&dir).last("pilot", "https://localhost:5443/").map(|l| l.0), Some(7));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // Child processes isolate environment overrides from parallel tests without unsafe set_var.
     #[test]
-    fn pretend_versions_trigger_startup_prompts_for_every_app() {
-        const CHILD: &str = "CRAFT_UPDATE_PRETEND_TEST_APP";
-        if let Ok(id) = std::env::var(CHILD) {
-            let app = crate::suite::by_id(&id).unwrap();
-            let mut u = Updater::new(app, "99.0.0").with_pins_path(no_pins());
-            assert_eq!(u.version, "0.0.1", "{} ignored its pretend version", app.id);
-            let version = u.version.clone();
-            let repo = app.repo;
-            u = u.with_source(Arc::new(move || {
-                crate::offered_release(r#"[{"tag_name":"v1.0.0","name":"Test release","draft":false,"prerelease":false}]"#, repo, &version)
-            }));
-            let ctx = egui::Context::default();
-            u.check_at_start(&ctx);
-            settle(&mut u, &ctx);
-            assert!(u.prompt_open(), "{} did not offer the newer release", app.id);
-            // The explicit test override also applies to the pre-existing installation guard.
-            // No assets means the installer stops before any network request or file replacement.
-            let dir = tempfile::tempdir().unwrap();
-            let error = self_update::update(
-                app,
-                &self_update::Install::AppImage(dir.path().join("test.AppImage")),
-                &newer(),
-                Platform { os: crate::Os::Linux, arch: crate::Arch::X64 },
-                &Http::new(crate::TEST_AGENT).unwrap(),
-                &Paths::under(dir.path()),
-                &Stop::default(),
-                &mut |_| {},
-                &|| Ok(()),
-                Some("99.0.0"),
-            )
-            .unwrap_err();
-            assert!(error.contains("has no"), "{}: {error}", app.id);
-            return;
+    fn startup_check_falls_in_three_to_twelve_seconds() {
+        let mut u = super::Updater::from_config(test_config(), "1.9.9");
+        // Not installed by MSI here: no timer at all.
+        u.schedule_startup_check();
+        assert!(u.next_wakeup().is_none());
+        u.install = Some(install("1.9.9"));
+        for _ in 0..50 {
+            u.startup_at = None;
+            u.schedule_startup_check();
+            let d = u.next_wakeup().expect("scheduled");
+            assert!(d <= std::time::Duration::from_secs(12) && d >= std::time::Duration::from_millis(2_900), "{d:?}");
         }
-        for app in &crate::suite::SUITE {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "updater::tests::pretend_versions_trigger_startup_prompts_for_every_app", "--nocapture"])
-                .env(CHILD, app.id)
-                .env(format!("{}_PRETEND_VERSION", app.id.to_uppercase()), "0.0.1")
-                .env_remove(self_update::PRETEND_VAR)
-                .status()
-                .unwrap();
-            assert!(status.success(), "{} pretend-version regression failed", app.id);
-        }
-    }
-
-    #[test]
-    fn a_requested_check_reports_an_up_to_date_app() {
-        let (ctx, mut u) = (egui::Context::default(), updater(Ok(None)));
-        u.check_now(&ctx);
-        assert_eq!(u.status(), &Status::Checking);
-        settle(&mut u, &ctx);
-        assert_eq!(u.status(), &Status::UpToDate);
-        u.dismiss_status();
-        assert_eq!(u.status(), &Status::Idle);
-    }
-
-    #[test]
-    fn dismissing_a_running_check_keeps_it_quiet() {
-        let (ctx, mut u) = (egui::Context::default(), updater(Ok(None)));
-        u.check_now(&ctx);
-        u.dismiss_status();
-        settle(&mut u, &ctx);
-        assert_eq!(u.status(), &Status::Idle);
-    }
-
-    #[test]
-    fn a_requested_check_reports_a_failure_but_the_startup_check_stays_quiet() {
-        let ctx = egui::Context::default();
-        let mut u = updater(Err("offline".into()));
-        u.check_now(&ctx);
-        settle(&mut u, &ctx);
-        assert_eq!(u.status(), &Status::Failed("offline".into()));
-
-        let mut u = updater(Err("offline".into()));
-        u.check_at_start(&ctx);
-        settle(&mut u, &ctx);
-        assert_eq!(u.status(), &Status::Idle);
-    }
-
-    #[test]
-    fn a_newer_release_opens_the_prompt_and_later_closes_it() {
-        let (ctx, mut u) = (egui::Context::default(), updater(Ok(Some(newer()))));
-        u.check_at_start(&ctx);
-        settle(&mut u, &ctx);
-        assert!(u.prompt_open());
-        assert_eq!(u.status(), &Status::Idle);
-        u.prompt = None;
-        assert!(!u.prompt_open());
-    }
-
-    #[test]
-    fn the_startup_check_runs_once() {
-        let (ctx, mut u) = (egui::Context::default(), updater(Ok(None)));
-        u.check_at_start(&ctx);
-        settle(&mut u, &ctx);
-        u.check_at_start(&ctx);
-        assert!(u.check.is_none());
-    }
-
-    #[test]
-    fn a_request_during_the_startup_check_is_not_lost() {
-        let (ctx, mut u) = (egui::Context::default(), updater(Ok(None)));
-        u.check_at_start(&ctx);
-        u.check_now(&ctx);
-        settle(&mut u, &ctx);
-        assert_eq!(u.status(), &Status::UpToDate);
-    }
-
-    #[test]
-    fn a_panicking_check_is_an_error_not_a_hang() {
-        let ctx = egui::Context::default();
-        let mut u = Updater::new(&PHOTOCRAFT, "0.1.0").with_source(Arc::new(|| std::panic::panic_any("boom"))).with_pins_path(no_pins());
-        u.check_now(&ctx);
-        settle(&mut u, &ctx);
-        assert!(matches!(u.status(), Status::Failed(_)));
-        assert!(u.check.is_none());
-    }
-
-    #[test]
-    fn a_failed_install_returns_to_the_prompt_even_after_it_was_dismissed() {
-        let ctx = egui::Context::default();
-        let mut u = updater(Ok(None));
-        let (tx, rx) = channel();
-        u.install = Some((rx, newer()));
-        assert!(tx.send(Err("disk full".into())).is_ok());
-        u.tick(&ctx);
-        let prompt = u.prompt.as_ref().map(|p| (p.is_installing, p.status_message.clone()));
-        assert_eq!(prompt, Some((false, Some("disk full".into()))));
-        assert!(u.install.is_none());
-    }
-
-    #[test]
-    fn a_dropped_install_worker_is_an_error() {
-        let ctx = egui::Context::default();
-        let mut u = updater(Ok(None));
-        let (tx, rx) = channel::<Result<(), String>>();
-        u.install = Some((rx, newer()));
-        drop(tx);
-        u.tick(&ctx);
-        assert!(u.prompt.as_ref().is_some_and(|p| p.status_message.is_some()));
-    }
-
-    #[test]
-    fn nothing_starts_once_an_update_is_installed() {
-        let ctx = egui::Context::default();
-        let mut u = updater(Ok(Some(newer())));
-        let (tx, rx) = channel();
-        u.install = Some((rx, newer()));
-        assert!(tx.send(Ok(())).is_ok());
-        u.tick(&ctx);
-        assert_eq!(u.show(&ctx), Action::Close);
-        u.prompt = None;
-        u.check_now(&ctx);
-        assert!(u.check.is_none(), "no check after an install");
-        u.offer(newer());
-        assert!(!u.prompt_open(), "no second offer after an install");
-    }
-
-    #[test]
-    fn an_install_waits_while_the_app_holds_unsaved_work() {
-        let ctx = egui::Context::default();
-        let mut u = updater(Ok(None));
-        u.offer(newer());
-        u.request_install(&ctx, false);
-        assert!(u.install.is_none(), "nothing is scheduled while there is unsaved work");
-        assert!(u.prompt.as_ref().is_some_and(|p| !p.is_installing && p.status_message.is_some()));
-    }
-
-    /// One frame with the updater's prompt drawn.
-    fn frame(u: &mut Updater, ctx: &egui::Context, can_start: bool) -> Action {
-        let mut action = Action::None;
-        ctx.run_ui(egui::RawInput::default(), |ui| action = u.show_if(ui.ctx(), can_start)).textures_delta.clear();
-        action
-    }
-
-    #[test]
-    fn a_finished_install_keeps_asking_to_close_until_the_app_can() {
-        let ctx = egui::Context::default();
-        let mut u = updater(Ok(None));
-        u.offer(newer());
-        let (tx, rx) = channel();
-        u.install = Some((rx, newer()));
-        assert!(tx.send(Ok(())).is_ok());
-        u.tick(&ctx);
-        assert_eq!(frame(&mut u, &ctx, false), Action::None, "unsaved work holds the close back");
-        assert_eq!(frame(&mut u, &ctx, true), Action::Close);
-        assert_eq!(frame(&mut u, &ctx, true), Action::None);
-    }
-
-    #[test]
-    fn a_finished_install_asks_the_app_to_close_once() {
-        let ctx = egui::Context::default();
-        let mut u = updater(Ok(None));
-        let (tx, rx) = channel();
-        u.install = Some((rx, newer()));
-        assert!(tx.send(Ok(())).is_ok());
-        u.tick(&ctx);
-        assert_eq!(u.show(&ctx), Action::Close);
-        assert_eq!(u.show(&ctx), Action::None);
     }
 }
-
-#[cfg(test)]
-#[path = "updater_pin_tests.rs"]
-mod pin_tests;

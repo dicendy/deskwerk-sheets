@@ -55,25 +55,12 @@ plain files in every package (MSI install folder, macOS `Contents/Resources`, Li
 
 ## Updates
 
-- No startup update check. Help › Check for Updates… uses craft-update with `UPDATE_APP`
-  (`crates/ui-egui/src/lib.rs`): id `deskwerk-sheets`, repo `dicendy/deskwerk-sheets`, so it only
-  asks `https://api.github.com/repos/dicendy/deskwerk-sheets/releases`. The AppImage update
-  information points at the same releases.
-- craft-update is vendored in `crates/update` (from storytold/craft-libs at `c5a1cbfb`, MIT OR
-  Apache-2.0; licence files and NOTICE in that folder) because it had no settings for the
-  installer identity. `UPDATE_APP` now gives it ours, the same strings the packages write: MSI
-  publisher `Deskwerk`, folder `Deskwerk\Sheets`, registry `Software\Deskwerk\Sheets`
-  (`InstallDir`), bundle id `eu.deskwerk.Sheets` (macOS, Flatpak, Linux desktop entry) and plist key
-  `DeskwerkSheetsVersion`. A test in `crates/ui-egui/src/lib.rs` reads them back from `packaging/`.
-- In-place install needs signed releases: on Windows the updater refuses to run an installer that
-  has no Authenticode signature, and on macOS one without our Developer ID team. Until the
-  signing secrets above are set (and `apple_team` in `UPDATE_APP` carries `APPLE_TEAM_ID`), the
-  prompt offers Download and says why; the note is English only. Linux AppImage, .deb/.rpm and
-  Flatpak installs are matched by our ids.
-- Moving an upstream-style per-user MSI copy to a per-machine one (`msi_migrate`) still uses
-  craft-update's defaults; a per-user Deskwerk Sheets copy stays per-user.
-- The vendored crate's tests, fixtures and its built-in list of suite apps keep upstream's names
-  (third-party code, kept close to the source so changes can be compared).
+- Updates go through `crates/update` (deskwerk-update, the same crate as in Deskwerk Docs): a
+  signed catalog on Deskwerk's own HTTPS server, a full MSI, Windows Installer
+  (`crates/update/README.md`). The vendored craft-update and its GitHub-releases self-update are
+  gone. A build checks only when it was built with `DESKWERK_UPDATE_CONFIG`; until the update
+  server, the catalog key and the signing certificate exist, releases carry no configuration
+  and never check. Linux and macOS packages update through their own channels.
 
 ## Picture Format tab
 

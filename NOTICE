@@ -15,11 +15,6 @@ The original assets and the UI's bundled egui font inputs are listed in ATTRIBUT
 Builds made with craft-fonts (CRAFT_FONTS_DIR) also embed the fonts listed there under the SIL Open
 Font License 1.1.
 
-The update checker and installer (crates/update) is craft-update from storytold/craft-libs revision
-c5a1cbfb5f9049f9270955caffb5bee5997aebf7, copied into this repository and changed to look for
-Deskwerk's own installs. Copyright (c) 2026 ArtCraft Team and the craft-libs contributors,
-MIT OR Apache-2.0; see crates/update/NOTICE and the licence files next to it.
-
 The web build serves a font pack from apps/deskwerk-sheets-web/fonts (copied next to index.html as
 fonts/), and the desktop app embeds the same files (its packages carry the licence texts and the
 manifest in font-licences/). Every file is unmodified from its pinned upstream source, listed with its sha256 in

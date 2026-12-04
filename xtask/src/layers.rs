@@ -40,8 +40,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("engine", Class::Layer(5)),
     ("ui-egui", Class::Layer(6)),
     ("mcp", Class::Layer(6)),
-    // craft-update vendored (it draws the update prompt with egui, so it sits with the UI).
-    ("update", Class::Layer(6)),
+    // Updates (signed catalog, MSI), shared with Deskwerk Docs; its dialog is egui.
+    ("deskwerk-update", Class::Layer(6)),
     // L7 apps (exempt) and tooling (unchecked)
     ("deskwerk-sheets", Class::Layer(7)),
     ("cli", Class::Layer(7)),
@@ -52,7 +52,7 @@ pub const TABLE: &[(&str, Class)] = &[
 /// Explicit orderings *within* a layer (earlier may be used by later). Each chain is separate:
 /// `calc` and `xlsx` both build on `model` but not on each other.
 pub const INTRA_LAYER_ORDER: &[&[&str]] =
-    &[&["core", "numfmt"], &["formula", "functions"], &["model", "calc"], &["model", "xlsx"], &["update", "ui-egui"]];
+    &[&["core", "numfmt"], &["formula", "functions"], &["model", "calc"], &["model", "xlsx"], &["deskwerk-update", "ui-egui"]];
 
 fn intra_layer_allowed(from: &str, to: &str) -> bool {
     let (from, to) = (short_name(from), short_name(to));

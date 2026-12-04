@@ -25,12 +25,10 @@ deskwerk-sheets-ui-egui = { path = "crates/ui-egui" }
 deskwerk-sheets-mcp = { path = "crates/mcp" }
 deskwerk-sheets-pdf = { path = "crates/pdf" }
 deskwerk-sheets-math = { path = "crates/math" }
-# Every craft-libs crate (craft-update and craft-window here, craft-ui in ui-egui, craft-print in
-# the app) comes from one storytold/craft-libs revision.
-# craft-update: app-specific pretend versions apply to startup and manual checks.
-# craft-update is vendored in crates/update (from craft-libs at that revision, MIT OR Apache-2.0)
-# so it looks for installs under our installer identity; dependents still call it craft_update.
-craft-update = { package = "deskwerk-sheets-update", path = "crates/update", features = ["egui"] }
+# Every craft-libs crate (craft-window here, craft-ui in ui-egui, craft-print in the app) comes
+# from one storytold/craft-libs revision.
+# Updates (signed catalog, MSI): the same crate as in Deskwerk Docs (crates/update/README.md).
+deskwerk-update = { path = "crates/update" }
 
 # foundation
 thiserror = "2"
@@ -72,7 +70,7 @@ skrifa = { version = "0.44", default-features = false, features = ["std"] }
 # Real font bytes for tests (Ubuntu Light, compiled into epaint).
 epaint_default_fonts = "0.37"
 # One native window per workbook: the window list, Window menu titles and the immediate-viewport
-# driver. Same craft-libs revision as craft-update above.
+# driver. Same craft-libs revision as the other craft-libs crates above.
 craft-window = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "c5a1cbfb5f9049f9270955caffb5bee5997aebf7", default-features = false, features = ["egui"] }
 
 [workspace.lints.rust]

@@ -307,13 +307,10 @@ fn main() -> eframe::Result<()> {
         }
     }));
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // The restart helper a self-update spawns: it finishes the swap and relaunches, then exits.
-    if let Some(done) = craft_update::self_update::finish(&deskwerk_sheets_ui_egui::UPDATE_APP, &std::env::args_os().skip(1).collect::<Vec<_>>()) {
-        if let Err(e) = done {
-            eprintln!("Deskwerk Sheets update helper failed: {e}");
-            std::process::exit(1);
-        }
-        return Ok(());
+    // Windows: the update helper is a copy of this program (`--deskwerk-update-apply`), and a
+    // newly installed version confirms its start to the helper that launched it.
+    if let Some(code) = deskwerk_update::early_init() {
+        std::process::exit(code);
     }
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("Deskwerk Sheets {}", env!("CARGO_PKG_VERSION"));
@@ -368,8 +365,8 @@ fn main() -> eframe::Result<()> {
     }
     let mut app = SheetApp::new(session, services());
     app.watch_desktop_theme();
-    // No startup update check. Help › Check for Updates… asks on request, and only this fork's
-    // release feed (`UPDATE_APP.repo`, dicendy/deskwerk-sheets).
+    // Windows MSI installs check Deskwerk's update server 3–12 s after start (crates/update).
+    app.start_update_check();
     let control_port = control_port;
     load_prefs(&mut app);
     // Stamp the startup workbook's author from the persisted user name.
