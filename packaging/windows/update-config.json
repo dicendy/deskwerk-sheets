@@ -1,0 +1,18 @@
+{
+  "productId": "pro.winapps.deskwerk.sheets",
+  "appName": "Deskwerk Sheets",
+  "exeName": "deskwerk-sheets.exe",
+  "baseUrl": "https://sheets.winapps.pro/updates/",
+  "channel": "stable",
+  "minWindowsBuild": 17763,
+  "installDirKey": "Software\\Deskwerk\\Sheets",
+  "upgradeCodes": {
+    "x64": "{CA81A1E0-D901-45D0-9E16-8859F2B95AF8}"
+  },
+  "keys": {
+    "sheets-1": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUYU+MJZco/9iuZc5kxOjF5EIj99Q\n8sj9toajT/vy1U2Vrr8FkzxNOc0o5op7xd/vB+qFU7oOZqCsli+zr6OXmg==\n-----END PUBLIC KEY-----\n"
+  },
+  "publishers": [],
+  "test": false,
+  "allowUnsigned": true
+}
